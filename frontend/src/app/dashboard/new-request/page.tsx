@@ -247,7 +247,11 @@ export default function NewRequestPage() {
         }
       }
 
-      setSuccess('Request created successfully! Redirecting...');
+      setSuccess(
+        created.approval_status === 'approved'
+          ? 'Request created and auto-approved (under your auto-approval limit). Redirecting...'
+          : 'Request created successfully! Redirecting...'
+      );
       window.scrollTo({ top: 0, behavior: 'smooth' });
       setTimeout(() => {
         router.push('/dashboard/requests');

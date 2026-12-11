@@ -22,10 +22,12 @@ from app.schemas.organizations import (
     MemberOut,
     MemberProfileOut,
     MembersResponse,
+    MemberUpdate,
     MyOrganizationOut,
     OrganizationCreate,
     OrganizationOut,
     OrganizationSettings,
+    OrganizationSettingsUpdate,
 )
 
 router = APIRouter(prefix="/organizations", tags=["organizations"])
@@ -85,19 +87,23 @@ def get_settings(
     db: Session = Depends(get_db),
 ) -> OrganizationSettings:
     org = db.get(Organization, membership.organization_id)
-    return OrganizationSettings(**(org.settings or {}))
+    return OrganizationSettings.from_stored(org.settings)
 
 
 @router.patch("/me/settings", response_model=OrganizationSettings)
 def update_settings(
-    payload: OrganizationSettings,
+    payload: OrganizationSettingsUpdate,
     membership: OrganizationMember = Depends(require_org_admin),
     db: Session = Depends(get_db),
 ) -> OrganizationSettings:
+    """Update the settings sent; everything else is kept (merge, not replace)."""
     org = db.get(Organization, membership.organization_id)
-    org.settings = payload.model_dump()
+    current = OrganizationSettings.from_stored(org.settings)
+    changes = {k: v for k, v in payload.model_dump(exclude_unset=True).items() if v is not None}
+    merged = OrganizationSettings(**{**current.model_dump(), **changes})
+    org.settings = merged.model_dump()
     db.commit()
-    return payload
+    return merged
 
 
 @router.get("/me/members", response_model=MembersResponse)
@@ -133,6 +139,9 @@ def get_members(
             organization_id=m.organization_id,
             user_id=m.user_id,
             role=m.role,
+            auto_approve_limit=(
+                float(m.auto_approve_limit) if m.auto_approve_limit is not None else None
+            ),
             created_at=m.created_at,
             profiles=(
                 MemberProfileOut.model_validate(profiles[m.user_id])
@@ -145,6 +154,31 @@ def get_members(
     return MembersResponse(
         members=member_out,
         invites=[InviteOut.model_validate(i) for i in invites],
+    )
+
+
+@router.patch("/me/members/{member_id}", response_model=MemberOut)
+def update_member(
+    member_id: uuid.UUID,
+    payload: MemberUpdate,
+    membership: OrganizationMember = Depends(require_org_admin),
+    db: Session = Depends(get_db),
+) -> MemberOut:
+    """Set a member's auto-approval limit (admins only, same organization)."""
+    member = db.get(OrganizationMember, member_id)
+    if member is None or member.organization_id != membership.organization_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Member not found")
+    member.auto_approve_limit = payload.auto_approve_limit
+    db.commit()
+    profile = db.get(Profile, member.user_id)
+    return MemberOut(
+        id=member.id,
+        organization_id=member.organization_id,
+        user_id=member.user_id,
+        role=member.role,
+        auto_approve_limit=payload.auto_approve_limit,
+        created_at=member.created_at,
+        profiles=MemberProfileOut.model_validate(profile) if profile else None,
     )
 
 

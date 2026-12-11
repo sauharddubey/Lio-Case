@@ -47,6 +47,11 @@ export type ConfigurableRequiredField = 'vat_id' | 'department';
 
 export interface OrganizationSettings {
   required_fields: ConfigurableRequiredField[];
+  /**
+   * Opt-in, org-wide: members with an auto-approval limit still need a buyer
+   * when a line has an unused negotiated catalog price.
+   */
+  auto_approve_block_catalog_matches: boolean;
 }
 
 export interface MembersResponse {
@@ -280,6 +285,14 @@ export const organizations = {
     return apiFetch('/organizations/me/members');
   },
 
+  /** Admins: set a member's auto-approval limit (null = off). */
+  updateMember(
+    memberId: string,
+    changes: { auto_approve_limit: number | null }
+  ): Promise<OrganizationMemberWithProfile> {
+    return apiFetch(`/organizations/me/members/${memberId}`, { method: 'PATCH', body: changes });
+  },
+
   invite(email: string, role: MemberRole = 'requester'): Promise<OrganizationInvite> {
     return apiFetch('/organizations/me/invites', { body: { email, role } });
   },
@@ -296,7 +309,8 @@ export const organizations = {
     return apiFetch('/organizations/me/settings');
   },
 
-  updateSettings(settings: OrganizationSettings): Promise<OrganizationSettings> {
+  /** Partial update: only the settings sent are changed. */
+  updateSettings(settings: Partial<OrganizationSettings>): Promise<OrganizationSettings> {
     return apiFetch('/organizations/me/settings', { method: 'PATCH', body: settings });
   },
 };

@@ -6,6 +6,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Numeric,
     String,
     Text,
     UniqueConstraint,
@@ -64,6 +65,9 @@ class OrganizationMember(Base, TimestampMixin):
         ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
     )
     role: Mapped[str] = mapped_column(String, nullable=False)
+    # Requests this member creates are auto-approved below this total; None =
+    # always needs a buyer (default). Set by admins; see migration 0008.
+    auto_approve_limit: Mapped[float | None] = mapped_column(Numeric(12, 2), nullable=True)
 
     organization: Mapped["Organization"] = relationship(back_populates="members")
 

@@ -26,6 +26,8 @@ export type OrganizationMember = {
   organization_id: string;
   user_id: string;
   role: 'admin' | 'buyer' | 'requester';
+  /** Requests by this member are auto-approved below this total; null = never. */
+  auto_approve_limit?: number | null;
   created_at: string;
 };
 

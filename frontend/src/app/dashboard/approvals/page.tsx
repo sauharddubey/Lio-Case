@@ -182,7 +182,9 @@ export default function ApprovalsPage() {
                       : 'bg-red-100 text-red-700'
                   }`}
                 >
-                  {request.approval_status}
+                  {request.approval_status === 'approved' && !request.approved_by
+                    ? 'auto-approved'
+                    : request.approval_status}
                 </span>
               </div>
             ))}
