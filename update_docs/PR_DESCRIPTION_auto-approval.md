@@ -15,6 +15,7 @@
 1. **Per-member limit (opt-in):** a new nullable `organization_members.auto_approve_limit` (migration 0008).
    - Admins set it on the Members tab ("Auto-approve under $X", default $2,000 when switched on) through the new `PATCH /organizations/me/members/{id}` endpoint (admins only, same organization).
    - Requests the member creates with a total strictly under their limit are approved without a buyer.
+   - **Apply to all / Turn off for all** in the Members header (`PATCH /organizations/me/members`, admins only, after a confirmation) sets one limit for every current member at once; individual limits can still be changed afterwards.
 2. **Org-wide safeguard (opt-in):** **Organization → Settings → Approvals → "No auto-approval when a negotiated price isn't used"**. It applies to everyone with a limit: a request still goes to a buyer if a line has an *equivalent* catalog match whose agreement isn't used, or if the catalog check couldn't run.
 3. **The rule** lives in `services/approval.py` as a pure function, applied in `POST /requests` with the creator's limit.
    - An agreement counts as used when the vendor is the catalog supplier and the price is at or below the negotiated price.
@@ -40,11 +41,11 @@ Acme's limits and settings were reset to off afterwards.
 
 ## Testing
 
-- `backend/tests/test_auto_approval.py`: 23 tests covering:
+- `backend/tests/test_auto_approval.py`: 25 tests covering:
   - the rule: no limit means silent pending, the strict limit, per-member limits, an understated total;
   - the safeguard: opt-in, ignores similar items, accepts lines that use the agreement, fail-safe when the catalog check fails;
-  - the API: off by default, only members with a limit, admin-only and same-org, turning a limit off, edits use the creator's limit, manual approvals untouched, settings merge, legacy settings keys, and the safeguard end to end with Acme's catalog.
-- The full suite passes (105 tests). One existing assertion was updated for the new setting default.
+  - the API: off by default, only members with a limit, apply to all and off for all (scoped to the caller's org), admin-only and same-org, turning a limit off, edits use the creator's limit, manual approvals untouched, settings merge, legacy settings keys, and the safeguard end to end with Acme's catalog.
+- The full suite passes (107 tests). One existing assertion was updated for the new setting default.
 - Frontend: `next build` (lint and type check) passes. Browser flow as above.
 
 ## Trade-offs

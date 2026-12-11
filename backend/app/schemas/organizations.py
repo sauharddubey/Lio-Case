@@ -95,6 +95,13 @@ class MemberUpdate(BaseModel):
     auto_approve_limit: float | None = Field(gt=0, le=1_000_000)
 
 
+class BulkMemberUpdateOut(BaseModel):
+    """Result of applying one auto-approval limit to all members."""
+
+    updated: int
+    auto_approve_limit: float | None
+
+
 class InviteOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

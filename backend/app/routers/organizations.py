@@ -16,6 +16,7 @@ from app.models import (
     User,
 )
 from app.schemas.organizations import (
+    BulkMemberUpdateOut,
     InviteAccept,
     InviteCreate,
     InviteOut,
@@ -155,6 +156,29 @@ def get_members(
         members=member_out,
         invites=[InviteOut.model_validate(i) for i in invites],
     )
+
+
+@router.patch("/me/members", response_model=BulkMemberUpdateOut)
+def update_all_members(
+    payload: MemberUpdate,
+    membership: OrganizationMember = Depends(require_org_admin),
+    db: Session = Depends(get_db),
+) -> BulkMemberUpdateOut:
+    """Apply one auto-approval limit to every current member (admins only).
+
+    ``auto_approve_limit: null`` turns auto-approval off for everyone. Members
+    who join later start without a limit; individual limits can be changed
+    afterwards.
+    """
+    members = db.scalars(
+        select(OrganizationMember).where(
+            OrganizationMember.organization_id == membership.organization_id
+        )
+    ).all()
+    for member in members:
+        member.auto_approve_limit = payload.auto_approve_limit
+    db.commit()
+    return BulkMemberUpdateOut(updated=len(members), auto_approve_limit=payload.auto_approve_limit)
 
 
 @router.patch("/me/members/{member_id}", response_model=MemberOut)

@@ -171,6 +171,44 @@ def test_only_admins_set_limits_within_their_own_org(acme):
     assert r.status_code == 422
 
 
+def test_apply_to_all_members(acme):
+    r = client.patch("/organizations/me/members", json={"auto_approve_limit": 1000},
+                     headers=_auth(acme["admin"]))
+    assert r.status_code == 200 and r.json() == {"updated": 3, "auto_approve_limit": 1000.0}
+    members = client.get("/organizations/me/members", headers=_auth(acme["admin"])).json()
+    assert {m["auto_approve_limit"] for m in members["members"]} == {1000.0}
+    for who in ("buyer", "requester"):
+        r = client.post("/requests", json=_payload(150), headers=_auth(acme[who]))
+        assert r.json()["approval_status"] == "approved"
+
+    # individual limits can still be changed afterwards
+    _set_limit(acme["admin"], "requester@acme.com", 5000)
+    members = client.get("/organizations/me/members", headers=_auth(acme["admin"])).json()
+    limits = {m["profiles"]["email"]: m["auto_approve_limit"] for m in members["members"]}
+    assert limits["requester@acme.com"] == 5000.0 and limits["buyer@acme.com"] == 1000.0
+
+    # ...and everyone can be switched off at once
+    r = client.patch("/organizations/me/members", json={"auto_approve_limit": None},
+                     headers=_auth(acme["admin"]))
+    assert r.json()["updated"] == 3
+    members = client.get("/organizations/me/members", headers=_auth(acme["admin"])).json()
+    assert all(m["auto_approve_limit"] is None for m in members["members"])
+
+
+def test_apply_to_all_is_admin_only_and_scoped_to_the_org(acme):
+    r = client.patch("/organizations/me/members", json={"auto_approve_limit": 1000},
+                     headers=_auth(acme["buyer"]))
+    assert r.status_code == 403
+    # Walmart's admin applying to "all" only touches Walmart
+    walmart = _token("admin@walmart.com")
+    assert client.patch("/organizations/me/members", json={"auto_approve_limit": 1000},
+                        headers=_auth(walmart)).json()["updated"] == 1
+    members = client.get("/organizations/me/members", headers=_auth(acme["admin"])).json()
+    assert all(m["auto_approve_limit"] is None for m in members["members"])
+    client.patch("/organizations/me/members", json={"auto_approve_limit": None},
+                 headers=_auth(walmart))
+
+
 def test_turning_a_limit_off(acme):
     _set_limit(acme["admin"], "requester@acme.com", 2000)
     assert _set_limit(acme["admin"], "requester@acme.com", None).json()["auto_approve_limit"] is None

@@ -285,6 +285,13 @@ export const organizations = {
     return apiFetch('/organizations/me/members');
   },
 
+  /** Admins: apply one auto-approval limit to every current member (null = off for all). */
+  updateAllMembers(changes: {
+    auto_approve_limit: number | null;
+  }): Promise<{ updated: number; auto_approve_limit: number | null }> {
+    return apiFetch('/organizations/me/members', { method: 'PATCH', body: changes });
+  },
+
   /** Admins: set a member's auto-approval limit (null = off). */
   updateMember(
     memberId: string,

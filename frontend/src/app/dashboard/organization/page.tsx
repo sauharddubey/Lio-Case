@@ -96,6 +96,41 @@ export default function OrganizationPage() {
     setBlockCatalogMatches(settings.auto_approve_block_catalog_matches);
   };
 
+  const [bulkLimit, setBulkLimit] = useState('2000');
+  const [applyingAll, setApplyingAll] = useState(false);
+
+  // Same limit for every current member (null = off for everyone).
+  const applyLimitToAll = async (limit: number | null) => {
+    if (limit !== null && (!Number.isFinite(limit) || limit <= 0)) {
+      setError('The auto-approval limit must be a positive amount.');
+      return;
+    }
+    const question =
+      limit === null
+        ? `Turn auto-approval off for all ${members.length} members?`
+        : `Auto-approve requests under $${limit.toLocaleString('en-US')} for all ${members.length} members? ` +
+          'This replaces their individual limits.';
+    if (!window.confirm(question)) return;
+
+    setApplyingAll(true);
+    setError('');
+    setSuccess('');
+    try {
+      const result = await api.organizations.updateAllMembers({ auto_approve_limit: limit });
+      setMembers((current) =>
+        current.map((m) => ({ ...m, auto_approve_limit: result.auto_approve_limit }))
+      );
+      setSuccess(
+        limit === null
+          ? `Auto-approval turned off for all ${result.updated} members`
+          : `Requests under $${limit.toLocaleString('en-US')} are now auto-approved for all ${result.updated} members`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update members');
+    }
+    setApplyingAll(false);
+  };
+
   // Per member: who may auto-approve their own requests, and below what total.
   const saveMemberLimit = async (memberId: string, limit: number | null) => {
     setError('');
@@ -248,10 +283,42 @@ export default function OrganizationPage() {
 
           {/* Current Members */}
           <div className="lio-card overflow-hidden mb-6">
-            <div className="p-6 border-b border-line">
+            <div className="p-6 border-b border-line flex flex-wrap items-center justify-between gap-4">
               <h2 className="text-xl font-semibold tracking-tight text-ink">
                 Members ({members.length})
               </h2>
+              {members.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2 text-sm text-ink">
+                  <label htmlFor="bulk-auto-approve-limit">Auto-approve under $</label>
+                  <input
+                    id="bulk-auto-approve-limit"
+                    type="number"
+                    min="1"
+                    step="1"
+                    value={bulkLimit}
+                    disabled={applyingAll}
+                    onChange={(e) => setBulkLimit(e.target.value)}
+                    className="w-24 rounded-lg border border-gray-300 px-2 py-1 text-sm text-gray-900"
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => applyLimitToAll(Number(bulkLimit))}
+                    disabled={applyingAll}
+                  >
+                    Apply to all
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => applyLimitToAll(null)}
+                    disabled={applyingAll}
+                  >
+                    Turn off for all
+                  </Button>
+                </div>
+              )}
             </div>
             <div className="divide-y divide-line">
               {members.length === 0 ? (

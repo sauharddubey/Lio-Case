@@ -11,6 +11,7 @@ Admins decide **per member** who may skip approval, and up to what amount. For e
 | Where | Setting | Default | Effect |
 |---|---|---|---|
 | **Organization → Members** (each member) | **Auto-approve under $X** | off | Requests *this member creates* with a total strictly under X are approved without a buyer. X defaults to $2,000 when switched on and is editable per member. |
+| **Organization → Members** (header) | **Apply to all / Turn off for all** | – | Sets one limit for every current member at once, or switches it off for everyone, after a confirmation. Individual limits can still be changed afterwards. People who join later start without a limit. |
 | **Organization → Settings → Approvals** (whole organization) | **No auto-approval when a negotiated price isn't used** | off | Applies to every member with a limit: a request still needs a buyer if an order line is available in the catalog at a negotiated price and the request doesn't use it |
 
 Only admins can change either setting, and only within their own organization.
@@ -59,13 +60,13 @@ All in Chrome, with the requester given a $2,000 limit and the safeguard on (res
 |---|---|
 | `backend/alembic/versions/0008_member_auto_approve_limit.py` | New nullable `organization_members.auto_approve_limit` |
 | `backend/app/models/organization.py`, `schemas/organizations.py` | Member limit; `MemberUpdate`; org setting `auto_approve_block_catalog_matches`; partial settings update; tolerant settings loading |
-| `backend/app/routers/organizations.py` | New `PATCH /organizations/me/members/{id}` (admins); limits in the member list; settings merge |
+| `backend/app/routers/organizations.py` | New `PATCH /organizations/me/members/{id}` and `PATCH /organizations/me/members` (apply to all), admins only; limits in the member list; settings merge |
 | `backend/app/services/approval.py` | New: the decision rule (pure function) |
 | `backend/app/routers/requests.py` | Apply the creator's limit on create; re-check on edit (revoke / approve); activity entries |
 | `frontend/.../organization/MemberAutoApproval.tsx` | New: "Auto-approve under $X" control per member |
-| `frontend/.../organization/page.tsx` | Members tab control; Settings → Approvals safeguard |
+| `frontend/.../organization/page.tsx` | Members tab: per-member control plus "Apply to all" / "Turn off for all"; Settings → Approvals safeguard |
 | `frontend/.../new-request/page.tsx`, `requests/[id]/page.tsx`, `approvals/page.tsx` | "Auto-approved" messages and labels |
-| `backend/tests/test_auto_approval.py` | 23 tests: rule edge cases, per-member limits, admin-only and same-org, turning off, edits use the creator's limit, manual approvals untouched, merge, legacy settings, safeguard end to end |
+| `backend/tests/test_auto_approval.py` | 25 tests: rule edge cases, per-member limits, apply to all / off for all, admin-only and same-org, turning off, edits use the creator's limit, manual approvals untouched, merge, legacy settings, safeguard end to end |
 
 ## Limitations
 
