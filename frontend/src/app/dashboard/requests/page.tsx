@@ -172,7 +172,9 @@ export default function RequestsPage() {
                           APPROVAL_BADGE[request.approval_status]
                         }`}
                       >
-                        {titleCase(request.approval_status)}
+                        {request.approval_status === 'approved' && request.auto_approved
+                          ? 'Auto-approved'
+                          : titleCase(request.approval_status)}
                       </span>
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-ink">

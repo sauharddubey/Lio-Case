@@ -248,7 +248,7 @@ export default function NewRequestPage() {
       }
 
       setSuccess(
-        created.approval_status === 'approved'
+        created.auto_approved
           ? 'Request created and auto-approved (under your auto-approval limit). Redirecting...'
           : 'Request created successfully! Redirecting...'
       );

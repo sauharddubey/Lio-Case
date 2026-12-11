@@ -24,19 +24,45 @@ def _usd(value: float) -> str:
     return f"${value:,.2f}"
 
 
-def _name(text: str | None) -> str:
-    return re.sub(r"[^a-z0-9]+", " ", (text or "").casefold()).strip()
+_LEGAL_SUFFIXES = {"inc", "llc", "corp", "corporation", "co", "ltd", "lp", "llp", "company"}
 
 
-def uses_agreement(vendor_name: str, unit_price: float, matches: list[dict]) -> bool:
+def _company_key(name: str | None) -> str:
+    """Company name without punctuation, case and legal suffix."""
+    words = re.sub(r"[^a-z0-9]+", " ", (name or "").casefold()).split()
+    while words and words[-1] in _LEGAL_SUFFIXES:
+        words.pop()
+    return " ".join(words)
+
+
+def _vendor_keys(vendor_name: str) -> set[str]:
+    """Keys for every name in the vendor field, incl. both parts of "Legal (Brand)"."""
+    parts = re.split(r"[()]", vendor_name or "")
+    return {key for part in parts if (key := _company_key(part))}
+
+
+def uses_agreement(
+    vendor_name: str,
+    unit_price: float,
+    quantity: float,
+    total: float,
+    matches: list[dict],
+) -> bool:
     """True if the line already buys from a catalog supplier at (or below) its
-    negotiated price - i.e. the agreement IS used."""
-    vendor = _name(vendor_name)
+    negotiated price - i.e. the agreement IS used.
+
+    The vendor must be that supplier by name (whole name, legal suffix
+    ignored), and the price compared is the effective one: the higher of the
+    stated unit price and total / quantity, so a token unit price can't pass.
+    """
+    vendors = _vendor_keys(vendor_name)
+    effective_price = max(
+        float(unit_price), float(total) / float(quantity) if quantity else 0.0
+    )
     for m in matches:
-        supplier = _name(m.get("supplierName"))
-        if not (vendor and supplier and (supplier in vendor or vendor in supplier)):
+        if _company_key(m.get("supplierName")) not in vendors:
             continue
-        if m.get("unitComparable") and unit_price <= float(m.get("unitPrice") or 0) + 0.005:
+        if m.get("unitComparable") and effective_price <= float(m.get("unitPrice") or 0) + 0.005:
             return True
     return False
 
@@ -63,14 +89,14 @@ def evaluate(
     block_catalog_matches: bool,
     total: float,
     vendor_name: str,
-    lines: list[tuple[float, list[dict] | None]],
+    lines: list[tuple[float, float, float, list[dict] | None]],
 ) -> AutoApprovalDecision:
     """Decide whether a request can be approved without a buyer.
 
     ``member_limit`` is the auto-approval limit of the member who created the
-    request (None = no auto-approval). ``lines`` holds (unit price, catalog
-    snapshot) per order line; the snapshot is None when the catalog check
-    could not run for that line.
+    request (None = no auto-approval). ``lines`` holds (unit price, quantity,
+    total, catalog snapshot) per order line; the snapshot is None when the
+    catalog check could not run for that line.
     """
     if member_limit is None:
         return AutoApprovalDecision(False, None)
@@ -84,15 +110,15 @@ def evaluate(
         )
 
     if block_catalog_matches:
-        if any(matches is None for _, matches in lines):
+        if any(matches is None for *_, matches in lines):
             return AutoApprovalDecision(
                 False, "Needs approval: the catalog check could not run for this request"
             )
         with_agreement = sum(
             1
-            for unit_price, matches in lines
+            for unit_price, quantity, total, matches in lines
             if (equivalent := [m for m in matches or [] if m.get("fit") == "equivalent"])
-            and not uses_agreement(vendor_name, unit_price, equivalent)
+            and not uses_agreement(vendor_name, unit_price, quantity, total, equivalent)
         )
         if with_agreement:
             noun = "line is" if with_agreement == 1 else "lines are"

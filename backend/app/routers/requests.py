@@ -128,8 +128,7 @@ def _enforce_required_fields(
     db: Session, organization_id: uuid.UUID, payload: RequestCreate | RequestUpdate
 ) -> None:
     """Enforce the org's configurable required fields (see OrganizationSettings)."""
-    org = db.get(Organization, organization_id)
-    required = (org.settings or {}).get("required_fields", []) if org else []
+    required = _org_settings(db, organization_id).required_fields
     missing = [field for field in required if not getattr(payload, field, None)]
     if missing:
         raise HTTPException(
@@ -179,7 +178,10 @@ def _auto_approval(
             total_cost, [(line.unit_price, line.amount, line.total_price) for line in lines]
         ),
         vendor_name,
-        [(float(line.unit_price), catalog[i]) for i, line in enumerate(lines)],
+        [
+            (float(line.unit_price), float(line.amount), float(line.total_price), catalog[i])
+            for i, line in enumerate(lines)
+        ],
     )
 
 
@@ -188,6 +190,61 @@ def _set_auto_approved(request: ProcurementRequest, approved: bool) -> None:
     request.approved_at = datetime.now(timezone.utc) if approved else None
     request.approved_by = None
     request.auto_approved = approved
+
+
+def _recheck_auto_approval(
+    db: Session,
+    request: ProcurementRequest,
+    membership: OrganizationMember,
+    payload: RequestUpdate,
+    catalog: list[list[dict] | None],
+    changed: list[str],
+) -> tuple[str, str] | None:
+    """Re-check a pending or auto-approved request after an edit.
+
+    Runs when what is bought, its amount or its vendor changes. The creator's
+    limit applies, and only the creator's own edits use that authority: an
+    edit by anyone else never approves, and it revokes an auto-approval.
+    Manual approvals and rejections are left alone. Updates the request and
+    returns the activity entry to log, if any.
+    """
+    was_auto = request.approval_status == "approved" and request.auto_approved
+    if not (request.approval_status == "pending" or was_auto) or not (
+        {"order_lines", "total_cost", "vendor_name"} & set(changed)
+    ):
+        return None
+
+    creator = request.created_by or request.user_id
+    by_creator = membership.user_id == creator
+    decision = _auto_approval(
+        db,
+        membership.organization_id,
+        _member_limit(db, membership.organization_id, creator),
+        payload.total_cost,
+        payload.vendor_name,
+        payload.order_lines,
+        catalog,
+    )
+    if was_auto and not (decision.approve and by_creator):
+        # An auto-approval only holds while the request still qualifies and
+        # was changed by the requester themselves.
+        _set_auto_approved(request, False)
+        if not by_creator:
+            reason = "edited by someone other than the requester"
+        else:
+            reason = decision.reason or "the requester no longer has an auto-approval limit"
+        return ("auto_approval_revoked", f"Back to pending approval: {reason}")
+    if not was_auto and decision.approve:
+        if by_creator:
+            _set_auto_approved(request, True)
+            return ("auto_approved", decision.reason)
+        return (
+            "auto_approval_skipped",
+            "Needs approval: edited by someone other than the requester",
+        )
+    if not was_auto and decision.reason:
+        return ("auto_approval_skipped", decision.reason)
+    return None
 
 
 def _log_activity(
@@ -200,6 +257,9 @@ def _log_activity(
 ) -> None:
     db.add(
         RequestActivity(
+            # Set per entry: entries written in one transaction would otherwise
+            # share the database's transaction timestamp and sort randomly.
+            created_at=datetime.now(timezone.utc),
             request_id=request_id,
             actor_id=actor_id,
             action=action,
@@ -319,7 +379,11 @@ def create_request(
         db,
         membership.organization_id,
         # the creator is the caller: their limit is already loaded
-        float(membership.auto_approve_limit) if membership.auto_approve_limit else None,
+        (
+            float(membership.auto_approve_limit)
+            if membership.auto_approve_limit is not None
+            else None
+        ),
         payload.total_cost,
         payload.vendor_name,
         payload.order_lines,
@@ -387,42 +451,9 @@ def update_request(
         for index, line in enumerate(payload.order_lines)
     ]
 
-    # Re-check pending and auto-approved requests when what is bought, its
-    # amount or its vendor changes. The creator's limit applies, whoever edits;
-    # manual approvals and rejections are left alone.
-    approval_log: tuple[str, str] | None = None
-    was_auto = request.approval_status == "approved" and request.auto_approved
-    if (request.approval_status == "pending" or was_auto) and {
-        "order_lines", "total_cost", "vendor_name"
-    } & set(changed):
-        creator = request.created_by or request.user_id
-        decision = _auto_approval(
-            db,
-            membership.organization_id,
-            _member_limit(db, membership.organization_id, creator),
-            payload.total_cost,
-            payload.vendor_name,
-            payload.order_lines,
-            catalog,
-        )
-        if was_auto and not decision.approve:
-            # An auto-approval only holds while the request still qualifies;
-            # e.g. raising a $1,500 request to $5,000 needs a buyer again.
-            _set_auto_approved(request, False)
-            reason = decision.reason or "the requester no longer has an auto-approval limit"
-            approval_log = ("auto_approval_revoked", f"Back to pending approval. {reason}")
-        elif not was_auto and decision.approve:
-            if membership.user_id == creator:
-                _set_auto_approved(request, True)
-                approval_log = ("auto_approved", decision.reason)
-            else:
-                # Only the requester's own edits use their authority.
-                approval_log = (
-                    "auto_approval_skipped",
-                    "Needs approval: edited by someone other than the requester",
-                )
-        elif not was_auto and decision.reason:
-            approval_log = ("auto_approval_skipped", decision.reason)
+    approval_log = _recheck_auto_approval(
+        db, request, membership, payload, catalog, changed
+    )
 
     if changed:
         labels = [_FIELD_LABELS.get(f, f) for f in changed]

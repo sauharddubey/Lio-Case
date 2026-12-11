@@ -30,6 +30,11 @@ def upgrade() -> None:
         "organization_members",
         sa.Column("auto_approve_limit", sa.Numeric(12, 2), nullable=True),
     )
+    op.create_check_constraint(
+        "ck_org_member_auto_approve_limit_positive",
+        "organization_members",
+        "auto_approve_limit IS NULL OR auto_approve_limit > 0",
+    )
     op.add_column(
         "procurement_requests",
         sa.Column(
@@ -40,4 +45,7 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.drop_column("procurement_requests", "auto_approved")
+    op.drop_constraint(
+        "ck_org_member_auto_approve_limit_positive", "organization_members", type_="check"
+    )
     op.drop_column("organization_members", "auto_approve_limit")

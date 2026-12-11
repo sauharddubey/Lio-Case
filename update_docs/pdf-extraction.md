@@ -49,6 +49,8 @@ flowchart TD
     OK --> FORM
 ```
 
+A PDF without a text layer (e.g. a scan) skips step 1 and goes straight to the page images.
+
 The checks that decide the escalation are code, not the model's own confidence:
 
 | Check | Fails when |
@@ -145,7 +147,7 @@ Measures that keep the server responsive:
 
 ## Known limitations
 
-- **Commodity group** is still chosen by the model from all 2,000 groups and is often off (e.g. "Office Equipment" for a grinding machine). This is addressed separately with Acme's booking rules.
+- **Commodity group** is still chosen by the model from all 2,000 groups and is often off (e.g. "Office Equipment" for a grinding machine). Acme's booking rules (point 3 of the brief) were not implemented; the open questions are in the PR description.
 - **Image-only names.** When the text step already found a vendor, a longer name from the images (e.g. the legal name) is only adopted if it also appears in the PDF text, so a name the model filled in from its own knowledge (as with "Apple Inc.") isn't used. When the text step found no vendor at all, the name read from the images is used, with a note asking the requester to check it.
 - **US tax IDs only.** The tax ID check expects a 9-digit EIN; other formats are flagged for review.
 - **Missed tax lines:** the model occasionally misses a tax line in both steps. The totals check catches this every time and asks the requester to review.

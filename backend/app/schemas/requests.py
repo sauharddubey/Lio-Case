@@ -13,10 +13,10 @@ ApprovalStatus = Literal["pending", "approved", "rejected"]
 # ---------------------------------------------------------------------------
 
 class OrderLineIn(BaseModel):
-    position_description: str = Field(alias="positionDescription")
+    position_description: str = Field(alias="positionDescription", max_length=1000)
     unit_price: float = Field(alias="unitPrice")
     amount: float
-    unit: str
+    unit: str = Field(max_length=50)
     total_price: float = Field(alias="totalPrice")
 
 

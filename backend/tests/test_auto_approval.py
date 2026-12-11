@@ -16,7 +16,10 @@ SIMILAR = dict(EQUIVALENT, fit="similar")
 
 
 def _eval(limit, total, vendor="V", lines=None, block=False):
-    return approval.evaluate(limit, block, total, vendor, lines or [(total, [])])
+    """``lines`` as (unit price, matches) for 1 x price, or full 4-tuples."""
+    lines = lines or [(total, [])]
+    full = [line if len(line) == 4 else (line[0], 1, line[0], line[1]) for line in lines]
+    return approval.evaluate(limit, block, total, vendor, full)
 
 
 # ---------------------------------------------------------------------------
@@ -71,6 +74,26 @@ def test_safeguard_ignores_similar_items():
 )
 def test_safeguard_accepts_lines_that_use_the_agreement(vendor, price, ok):
     assert _eval(2000, 700, vendor, [(price, [EQUIVALENT])], block=True).approve is ok
+
+
+@pytest.mark.parametrize(
+    ("vendor", "ok"),
+    [
+        ("a", False),                                       # substring of the supplier
+        ("Harborview", False),                              # only part of the name
+        ("Harborview Facility, Inc.", True),                # other legal suffix
+        ("Harborview Facility LLC (Harborview Green)", True),  # "Legal (Brand)"
+    ],
+)
+def test_supplier_must_match_by_whole_name(vendor, ok):
+    assert _eval(2000, 700, vendor, [(44.59, [EQUIVALENT])], block=True).approve is ok
+
+
+def test_a_token_unit_price_doesnt_count_as_using_the_agreement():
+    # unit price 0.01 but 10 x ... totals 900: the effective price is 90
+    lines = [(0.01, 10, 900.0, [EQUIVALENT])]
+    d = _eval(2000, 900, "Harborview Facility LLC", lines, block=True)
+    assert not d.approve and "not used" in d.reason
 
 
 def test_safeguard_blocks_when_catalog_check_failed():
@@ -251,6 +274,38 @@ def test_edits_recheck_against_the_creators_limit(acme):
     r = client.put(f"/requests/{rid}", json=_payload(700, title_key="title"),
                    headers=_auth(acme["requester"]))
     assert r.json()["approval_status"] == "approved" and r.json()["auto_approved"] is True
+
+
+def test_someone_elses_edit_revokes_an_auto_approval(acme):
+    _set_limit(acme["admin"], "requester@acme.com", 2000)
+    rid = client.post("/requests", json=_payload(500), headers=_auth(acme["requester"])).json()["id"]
+    # still under the limit, but changed by someone else: a buyer must look again
+    r = client.put(f"/requests/{rid}", json=_payload(600, vendor="Other Bakery",
+                                                     title_key="title"),
+                   headers=_auth(acme["buyer"]))
+    assert r.json()["approval_status"] == "pending" and r.json()["auto_approved"] is False
+    assert "someone other than the requester" in _actions(
+        acme["buyer"], rid)["auto_approval_revoked"]
+
+
+def test_activity_entries_are_in_order(acme):
+    _set_limit(acme["admin"], "requester@acme.com", 2000)
+    rid = client.post("/requests", json=_payload(150), headers=_auth(acme["requester"])).json()["id"]
+    activity = client.get(f"/requests/{rid}/activity", headers=_auth(acme["requester"])).json()
+    actions = [a["action"] for a in activity]  # newest first
+    assert actions[-1] == "created" and actions[0] == "auto_approved"
+
+
+def test_request_line_fields_are_bounded(acme):
+    payload = _payload(100)
+    payload["orderLines"][0]["positionDescription"] = "x" * 1001
+    r = client.post("/requests", json=payload, headers=_auth(acme["requester"]))
+    assert r.status_code == 422
+    # the catalog preview accepts as many lines as a request may have
+    lines = [{"description": f"Item {i}", "quantity": 1, "unit": "piece"} for i in range(60)]
+    r = client.post("/articles/suggestions", json={"lines": lines},
+                    headers=_auth(acme["requester"]))
+    assert r.status_code == 200 and len(r.json()["lines"]) == 60
 
 
 def test_revocation_is_logged_when_the_limit_was_removed(acme):

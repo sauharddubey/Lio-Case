@@ -1,82 +1,143 @@
-# Make vendor-quote PDF extraction reliable (Acme problem #1)
+# Acme: reliable quote extraction, negotiated-price flags, per-member auto-approval
 
-## Problem
+Hand-off for Acme Corp's requests from the case study brief.
 
-Acme reported that uploading vendor quotes produced wrong or empty fields, and that some uploads failed completely. I ran their five quotes through the original code:
+| Acme's request | Status | Headline result |
+|---|---|---|
+| 1. PDF extraction isn't reliable | ✅ Done | 5 quotes × 3 runs: 0 crashes (was 2 of 5), 14 of 15 fully correct, the 15th flagged for review |
+| 2. Use the prices we negotiated | ✅ Done (as flags for the approver, see why below) | verdeform's moss wall flagged as $102.11 cheaper in the catalog |
+| 3. Categorisation doesn't match our booking | ⏸ Not done: open questions for Acme | see "Point 3" below |
+| Bonus: no approval below $2,000 | ✅ Done (opt-in, per member) | a $180 request is approved without a buyer |
 
-| Quote | Before |
+**Prioritisation within the timebox:** extraction first (everything else depends on its output), then negotiated prices, then the bonus, which builds on both. Point 3 was investigated, but its requirements turned out to be ambiguous, so I'm asking rather than guessing (see below).
+
+**How to review:** the commits go in order: extraction → catalog alternatives → auto-approval. Each feature is followed by a commit addressing an internal review round. The design docs, with diagrams, are `update_docs/pdf-extraction.md`, `update_docs/catalog-suggestions.md` and `update_docs/auto-approval.md`. There are two migrations (0007, 0008); `docker compose up --build` applies them and installs the two new Python dependencies (`pypdfium2`, `pillow`).
+
+---
+
+## 1. PDF extraction
+
+**Before:**
+
+| Quote | Result |
 |---|---|
-| verdeform | ❌ Upload failed: `vatId` was `null`, and the schema rejected the whole response |
-| Hartwell | ❌ Upload failed: same cause (the quote has no tax ID) |
-| Greenmantle | ⚠️ Vendor and customer swapped; quantity 2 instead of 1 (position number read as quantity); an alternative item counted; total changed between uploads |
-| Hollis | ⚠️ Vendor and customer swapped; two alternatives counted ($4,020 instead of $2,042.15) |
-| Apple | ⚠️ Vendor shortened to "Apple" |
+| verdeform, Hartwell | Upload failed: a missing tax ID (`null`) made the whole response invalid |
+| Greenmantle | Vendor and customer swapped, quantity 2 instead of 1, an alternative item counted |
+| Hollis | Vendor and customer swapped, alternatives counted ($4,020 instead of $2,042.15) |
+| Apple | Vendor shortened to "Apple" |
 
 **Root causes:**
-- The response schema rejected `null`, so one missing field failed the whole upload.
-- pypdf's default text mode scrambled table rows, separating values from their columns.
-- The prompt never defined who the vendor is and who the customer is.
-- Alternatives and subtotals were counted as items.
-- Content printed as images (letterheads, footers with legal name and tax ID) was invisible to the model.
-- Nothing checked the numbers.
+- **Nothing tolerated missing values.** One `null` failed the whole upload.
+- **The PDF text was scrambled.** pypdf's default mode broke table rows apart, so values lost their columns.
+- **The prompt never said who is who** (vendor vs customer).
+- **Alternatives and subtotals were counted** as items.
+- **Content printed as images was invisible.** Some letterheads and footers carry the legal name and tax ID only as images.
+- **No numbers were checked.**
 
-## What changed
+**What changed:**
+- **Missing values are flagged, never fatal.** The PDF text is read in layout mode, so table rows stay intact.
+- **The model returns strict JSON (temperature 0) and labels every line** (item, shipping, tax, alternative, subtotal, …). **Code** then applies the rules:
+  - drop alternatives and subtotals, and tell the requester what was left out;
+  - build the vendor as "Legal name (Brand)" from names actually printed in the text, and never use the customer's own name;
+  - treat shipping, fees, tax and discounts as 1 × amount.
+- **Checks in code:** required fields, quantity × price, lines against the printed grand total, and a 9-digit US EIN.
+- **Tiered:** text only first. Page images (first 3 pages) are rendered and sent only when a check fails, and the two attempts are merged part by part. Whatever is still doubtful goes to the requester in a "Please review" box. The new endpoint is `POST /extraction/pdf`.
 
-1. **Missing values never fail an upload.** `null` and formatted numbers such as `"$1,438.00"` are accepted; missing fields are reported in `missingFields`.
-2. **Layout-aware text extraction.** pypdf layout mode keeps each table row on one line with its columns, and falls back to plain mode if needed.
-3. **New prompt plus a strict JSON schema at temperature 0.** The model labels every line (`item`, `shipping`, `fee`, `tax`, `discount`, `alternative`, `optional`, `subtotal`). Code drops alternatives and subtotals and tells the requester what was left out.
-4. **Rules enforced in code, not left to the prompt:**
-   - Vendor name = "Legal name (Brand)" or the single printed name. In the text step, names that don't appear in the PDF text are discarded, so a vendor the model completed from its own knowledge (like "Apple Inc.") never reaches the form.
-   - The customer's own name is never used as the vendor (compared without legal suffix, so "Lio Technologies" = "Lio Technologies, Inc.").
-   - Department is the printed department, otherwise the customer company, and never a person.
-   - Shipping, fees, tax and discounts are normalised to 1 × amount, so the form's line recalculation keeps the total correct. An item with a total but no readable quantity or price becomes 1 × total and is flagged.
-5. **Plausibility checks:** required fields, quantity × unit price, line sum against the printed grand total, and the format of a 9-digit US EIN.
-6. **Tiered extraction (new `POST /extraction/pdf`):**
-   - **Step 1: text only.** If all checks pass, done.
-   - **Step 2: text plus page images** (first 3 pages, rendered only now). The two attempts are merged part by part: lines and total, vendor and tax ID each come from the attempt that passed.
-   - **Step 3:** whatever is still missing or implausible goes to the requester as warnings.
-   - Escalation is decided by the code checks, not by the model's self-reported confidence.
-7. **Frontend:** the New Request page makes one upload call and shows missing fields and all warnings in a "Please review before submitting" box. Files like `Quote.Pdf` are accepted regardless of the reported MIME type.
+**After** (3 full runs, `gpt-4o-mini`):
 
-Diagrams and a file-by-file overview are in [`update_docs/pdf-extraction.md`](update_docs/pdf-extraction.md).
-
-## Results
-
-Three full runs of all five quotes through `POST /extraction/pdf` with `gpt-4o-mini`:
-
-| Quote | After | Step used |
+| Quote | Result | Step used |
 |---|---|---|
-| Greenmantle | ✅ 3/3: Greenmantle Moss Studio, LLC · 85-3252405 · $1,686.14 | text |
-| verdeform | ✅ 3/3: Bloomcraft Interiors, Inc. (verdeform) · 27-1073640 (read from the image footer) · $1,413.10 | text + images |
-| Hollis | ✅ 2/3. In 1 run a tax line was missed, and the totals check flagged it for review | text, sometimes images |
-| Apple | ✅ 3/3: Apple Business Team · 94-2404110 · $1,534.59 | text |
-| Hartwell | ✅ 3/3: all fields correct; the quote prints no tax ID, so it's flagged for the requester | text (images tried) |
+| Greenmantle | ✅ 3/3 · Greenmantle Moss Studio, LLC · $1,686.14 | text |
+| verdeform | ✅ 3/3 · Bloomcraft Interiors, Inc. (verdeform) · EIN 27-1073640 read from the image footer | text + images |
+| Hollis | ✅ 2/3; in 1 run a missed tax line was flagged by the totals check | text |
+| Apple | ✅ 3/3 · Apple Business Team | text |
+| Hartwell | ✅ 3/3; the quote prints no tax ID, so it's flagged for the requester | text |
 
-So 0 crashes in 15 extractions, and 14 of 15 fully correct. The 15th was flagged for review rather than silently wrong.
+## 2. Negotiated prices: flag, don't rewrite
+
+When an order line matches an article in the organization's own catalog, the **requester** sees a warning with the catalog article, supplier, negotiated price and saving ("may be rejected at approval"). The **approver** sees the same alternatives next to the quoted lines, plus a badge on the Approvals list.
+
+**Why flags instead of swapping in the catalog article:** a quote is a bundle from one vendor. Replacing one line would leave the vendor's shipping and sales tax (computed on the old subtotal), the vendor name and the attached PDF inconsistent. Flagging keeps the quote intact and puts the decision with the buyer, who already reviews spend.
+
+**How it works:**
+- **One model call** maps the lines to the catalog's distinct descriptions, so "MacBook Air" matches "Business laptop 13"". Without an API key, or on failure, keyword matching takes over.
+- **Code rejects false matches:** a match must be an exact catalog description and share a word with the line.
+- **Ranking:** equivalent before similar, then sold in the line's unit, then the cheapest offer that meets the minimum order quantity. Savings are shown only for like-for-like matches (same product, comparable unit, USD).
+- **The server re-runs the check on submit** (the client can't skip it) and stores a snapshot on each order line (migration 0007), so approvers see the check as it was at submission.
+- **Matches are cached,** so submitting after the form's preview costs about **0.08 s** instead of another 2–10 s model call.
+
+**Results:**
+
+| Quote line | Shown |
+|---|---|
+| verdeform moss wall, 13.78 sq ft @ $52.00 | catalog moss wall @ $44.59 / sq ft: **$102.11 cheaper** |
+| Greenmantle and Hollis moss panels | catalog moss wall and framed moss panel (similar) |
+| MacBook Air @ $1,409.06 | 13" business laptop from 3 suppliers (dearer at qty 1; cheaper offers need 10+) |
+| Hartwell grinding machine | nothing (correct: not in the catalog) |
+
+## Bonus: auto-approval below a limit, per member
+
+Admins set **"Auto-approve under $X"** per member (Organization → Members), or for everyone at once with **Apply to all**. **Apply to all at $2,000 gives exactly what Acme asked for.** I made it per member and off by default instead of one hard-wired company rule, because skipping approval is a financial control: some organizations will want it only for senior staff, and nobody should get it by surprise from an update.
+
+**The rule:**
+- **The total must be strictly under the creator's limit.** The total is computed conservatively, so it can't be talked under the limit: each line counts as the higher of its stated total and unit price × quantity, and discounts don't reduce it.
+- **Only the creator's own edits can (re-)approve.** An edit by someone else, or one that no longer qualifies, sends the request back to a buyer.
+- **Manual approvals and rejections are never touched.**
+- **Auto-approvals are marked explicitly** (`auto_approved`, migration 0008), labelled "Auto-approved" in the UI, and logged in the request's activity.
+- **Optional, organization-wide, off by default:** "No auto-approval when a negotiated price isn't used". A small request still goes to a buyer if a line is available in the catalog at a negotiated price and the request doesn't use it.
+
+**Also fixed:** saving settings used to replace all of them, so the existing "required fields" checkboxes would have reset other settings. Settings updates now merge.
+
+**Results (Chrome):** with the requester given a $2,000 limit and the catalog safeguard on:
+- a $180 bakery order from the requester was **auto-approved**;
+- the same order from the buyer (no limit) **waited for approval**;
+- the requester's $1,413.10 verdeform quote **waited for approval** because of the unused negotiated price.
+
+## Point 3: commodity booking rules (not done)
+
+I investigated this and stopped, because the brief can't be implemented without guessing. My questions for Acme's admin:
+1. **The target groups don't exist.** "IT Hardware" and "Office Supplies" aren't in the commodity list; the closest is "Information Technology – Hardware". Should we map to existing groups or add new ones?
+2. **"Small" isn't defined.** What counts as a "small" software subscription: an amount per line, per year, or per month?
+3. **How strict is "non-negotiable"?** Should the app always apply the rule, even if someone picks another group by hand, or pre-select the group and let people change it?
+
+**Intended design once answered:**
+- per-organization booking rules (keywords plus an optional amount limit, mapped to a group), stored in organization settings and editable by admins;
+- applied in code after extraction and on submit, so they don't depend on the model;
+- a pre-filtered list of candidate groups instead of all 2,000, which also makes extraction cheaper.
+
+## How the features connect
+
+Extracted lines feed the catalog check, and the catalog check's snapshot feeds the auto-approval safeguard. With the safeguard off (the default), small requests from members with a limit skip the catalog review; that's a deliberate, configurable trade-off.
 
 ## Testing
 
-- `backend/tests/test_extraction.py`: 53 new offline tests with a stubbed model, covering the schema, line handling, checks, vendor rules, cascade, merge, PDF reading fallbacks, and upload validation and errors. The full suite passes (65 tests).
-- Frontend: `next build` (lint and type check) passes.
-- Live: 3 × 5 quotes as above.
+| | Tests |
+|---|---|
+| `backend/tests/test_extraction.py` | 53 (new) |
+| `backend/tests/test_catalog.py` | 35 (new) |
+| `backend/tests/test_auto_approval.py` | 36 (new) |
+| `backend/tests/test_smoke.py` | 12 (existing; 2 assertions updated for new behaviour) |
+| **Total** | **136 passing** |
 
-## Trade-offs
+- **The tests need no OpenAI key:** model calls are stubbed. Run them with `pip install -e '.[dev]' && python -m pytest`; see the README.
+- **Frontend:** `next build` (lint and type check) passes.
+- **Live:** 3 × 5 quotes through extraction, the catalog preview and submit, and the requester → buyer and admin → member flows in Chrome.
 
-- **Latency and cost:** escalated quotes make two model calls (about 10–14 s instead of 4–8 s). Images are only rendered and sent when the text step fails a check, and at most 3 pages.
-- **Image-only legal names are kept out on purpose, when the text has a vendor.** If the text step found a vendor, a longer name from the images is adopted only if it also appears in the PDF text, so names the model makes up aren't used; a legal name printed only as an image is lost and the brand name stays. If the text step found no vendor, the name from the images is used, with a note to check it.
-- **Latency guards.** Shared OpenAI client with a 60 s timeout and one retry; no DB connection held during model calls (commodity groups cached per process); quote text capped at 60k characters for the prompt; PDF work in the thread pool, rendering serialised because PDFium isn't thread-safe; provider errors logged, not shown to users.
-- **Model kept at `gpt-4o-mini`.** In a side test, `gpt-4o` was more accurate on categories and cheaper for images but more expensive for text. I deferred the decision to the commodity-group work below.
-- **New dependencies:** `pypdfium2` and `pillow`, for page rendering.
+## Trade-offs and limitations
+
+- **Latency:** extraction takes about 4–8 s when the text is enough, and 10–25 s when it escalates to page images. Model calls have timeouts (60 s for extraction, 20 s for catalog matching), and no database connection is held while they run.
+- **Cache:** the catalog match cache is per process (one hour). With several server processes, a preview and a submit may hit different caches.
+- **Minimum order quantity:** the catalog's `quantity` column is read as a minimum order quantity, inferred from the data. To confirm with Acme.
+- **Matching by name:** suppliers are matched by name and tax IDs are US EINs only. Anything unusual goes to a person, which errs on the safe side.
+- **Commodity groups** are still chosen by the model and often off (point 3).
+- **Manual approvals aren't re-checked on edit.** That's existing behaviour, left unchanged.
 
 ## With more time
 
-- Commodity groups: apply Acme's booking rules and send a pre-filtered candidate list instead of all 2,000 groups (problem #3, separate PR). This also cuts prompt cost.
+- Point 3, once Acme answers.
 - A labelled evaluation set with more quote layouts, and a field-accuracy report in CI.
-- Highlight the specific form fields behind each warning, instead of listing the warnings in one box.
-- Cache the extraction per file hash, so re-uploading the same quote is free.
-
-## Setup notes
-
-- Running locally needs `OPENAI_API_KEY` in `.env`, then `docker compose up --build` (the image installs the new dependencies).
+- A shared cache (Redis), several server worker processes, and rate limits on the endpoints that call the model.
+- Field-level highlighting of extraction warnings in the form.
+- Setting auto-approval limits on invites and per commodity group, and reporting on spend with a catalog alternative.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

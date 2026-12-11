@@ -16,6 +16,7 @@ Matches (not offers) are cached per organization, catalog version and line
 description, so the preview in the form and the server-side check on submit
 share one model call, and price/quantity edits don't trigger a new one.
 """
+import hashlib
 import json
 import logging
 import math
@@ -177,7 +178,7 @@ class _MatchCache:
 _match_cache = _MatchCache()
 
 
-def _cache_key(organization_id: uuid.UUID, catalog_version: int, query: LineQuery) -> tuple:
+def _cache_key(organization_id: uuid.UUID, catalog_version: str, query: LineQuery) -> tuple:
     return (
         str(organization_id),
         catalog_version,
@@ -271,7 +272,8 @@ def _semantic_matches(
     from. The model answers with the catalog description text (not an index,
     which models confuse in long lists); only exact catalog descriptions are
     accepted, and only if they share a word with the line or the model's own
-    generic name for it (so a grinding machine can never become a laptop).
+    generic name for it (this stopped e.g. a grinding machine being matched
+    to a laptop).
     Returns line -> [(description index, fit)], best first. Raises on any
     model / format error so the caller can fall back to keywords.
     """
@@ -423,8 +425,10 @@ def suggest_articles(
     descriptions = sorted(group[0].description.strip() for group in by_description.values())
     groups = [by_description[_normalise_text(d)] for d in descriptions]
     index = _KeywordIndex(descriptions)
-    # Any change to the catalog's descriptions invalidates cached matches.
-    catalog_version = hash(tuple(descriptions))
+    # Any change to the catalog's descriptions invalidates cached matches. A
+    # content digest (not hash(), which is salted per process) keeps the key
+    # stable across server processes and restarts.
+    catalog_version = hashlib.sha1("\n".join(descriptions).encode()).hexdigest()
     position = {d: i for i, d in enumerate(descriptions)}
 
     mode = "keyword"

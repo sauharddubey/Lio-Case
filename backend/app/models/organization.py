@@ -55,6 +55,10 @@ class OrganizationMember(Base, TimestampMixin):
         CheckConstraint(
             "role IN ('admin', 'buyer', 'requester')", name="ck_org_member_role"
         ),
+        CheckConstraint(
+            "auto_approve_limit IS NULL OR auto_approve_limit > 0",
+            name="ck_org_member_auto_approve_limit_positive",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)

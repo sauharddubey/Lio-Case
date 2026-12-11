@@ -4,6 +4,8 @@ from decimal import Decimal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.schemas.requests import MAX_ORDER_LINES
+
 
 class ArticleOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -38,16 +40,17 @@ class SuggestionLineIn(BaseModel):
 
     description: str = Field(default="", max_length=1000)
     quantity: float = 0
-    unit: str = ""
+    unit: str = Field(default="", max_length=50)
     unit_price: float = Field(default=0, alias="unitPrice")
 
 
 class SuggestionRequest(BaseModel):
-    lines: list[SuggestionLineIn] = Field(max_length=50)
+    # Same bound as a request's order lines: the form previews all its lines.
+    lines: list[SuggestionLineIn] = Field(max_length=MAX_ORDER_LINES)
 
 
 class ArticleSuggestion(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
+    model_config = ConfigDict(populate_by_name=True)
 
     article_id: uuid.UUID = Field(alias="articleId")
     article_number: str = Field(alias="articleNumber")
@@ -68,14 +71,14 @@ class ArticleSuggestion(BaseModel):
 
 
 class LineSuggestions(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
+    model_config = ConfigDict(populate_by_name=True)
 
     line_index: int = Field(alias="lineIndex")
     suggestions: list[ArticleSuggestion]
 
 
 class SuggestionResponse(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
+    model_config = ConfigDict(populate_by_name=True)
 
     lines: list[LineSuggestions]
     # "semantic" (model-based), "keyword" (fallback) or "none" (nothing to match).

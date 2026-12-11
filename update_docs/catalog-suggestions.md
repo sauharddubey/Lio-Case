@@ -8,7 +8,7 @@ Acme's admin asked for this:
 
 When an order line matches a catalog article with a negotiated price, the app **warns** the requester and **flags** the request for the approver. It never changes the quote.
 
-An earlier iteration had a "Use this" button that swapped the quote line for the catalog article. We dropped it because a quote is a bundle from one vendor:
+An earlier iteration had a "Use this" button that swapped the quote line for the catalog article. I dropped it because a quote is a bundle from one vendor:
 - The vendor's other items, shipping and sales tax were computed on the original subtotal.
 - Replacing one line left the request with the wrong vendor, a stale tax amount and a PDF that no longer matched.
 
@@ -64,7 +64,7 @@ flowchart LR
 ### Latency
 
 - **Matches are cached** per organization, catalog version and line description and unit, for an hour (in-process LRU, 5,000 entries). The form's preview and the server-side check on submit share one model call, so submitting after the preview costs a database query instead of 2–10 s; changing a quantity or price never calls the model again. Prices and savings are always recomputed from the database, and any change to the catalog's descriptions starts a new cache version.
-- **Bounded model calls.** Matching uses the shared client with a 20 s timeout and no retry; output tokens scale with the number of lines, and a truncated answer is treated as a failure (keyword fallback) rather than parsed. Requests are capped at 200 order lines.
+- **Bounded model calls.** Matching uses the shared client with a 20 s timeout and no retry; output tokens scale with the number of lines, and a truncated answer is treated as a failure (keyword fallback) rather than parsed. Requests and the catalog preview are capped at 200 order lines (descriptions at 1,000 characters).
 - **No database connection held during model calls** on the preview and on create: the session is released once the catalog is loaded. (On edit, the loaded request is still modified afterwards, so the connection is kept; with the cache, edits rarely call the model.)
 - **Prompt caching.** The static catalog comes before the request lines in the prompt, so the provider can reuse its cached prefix.
 - **No double submit.** The Create button is disabled while saving and says "Checking catalog and saving…".
@@ -81,7 +81,7 @@ flowchart LR
 | Shipping, tax, fees | Skipped |
 
 **End to end in Chrome:**
-1. The requester uploads the verdeform quote and sees the warning (no "Use this" button), then submits the quote unchanged.
+1. The requester uploads the verdeform quote and sees the warning, then submits the quote unchanged.
 2. The buyer sees "2 lines in catalog · $102.11 cheaper" on Approvals.
 3. The request page shows the banner and the alternatives per line; the buyer rejects.
 
@@ -102,6 +102,6 @@ flowchart LR
 ## Limitations and next steps
 
 - **Preview and snapshot match while the cache holds** (one hour, same process). After that, or across several server processes, a new model call may differ slightly, since the model isn't fully deterministic (seen once in testing: 1 vs. 2 lines). The approver's snapshot is authoritative. A shared cache (e.g. Redis) would extend this across processes.
-- **The bonus rule (no approval under $2,000), if built,** should still route requests with catalog matches to approval; otherwise small purchases bypass this control.
+- **Auto-approved requests skip this review by default.** Small requests from members with an auto-approval limit (see `auto-approval.md`) are approved without a buyer, unless the admin turns on Settings → Approvals → "No auto-approval when a negotiated price isn't used" (off by default).
 - **No size conversion yet** (per piece ↔ per sq ft), so made-to-measure items show no saving.
 - **Reporting:** with the snapshot stored, "spend that had a catalog alternative" per organization is a simple query.
