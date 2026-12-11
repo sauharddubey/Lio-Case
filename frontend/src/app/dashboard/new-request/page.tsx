@@ -211,8 +211,8 @@ export default function NewRequestPage() {
         <Alert variant="warning" className="mb-6">
           <p className="font-medium">Please review before submitting:</p>
           <ul className="mt-1 list-disc space-y-1 pl-5">
-            {warnings.map((item) => (
-              <li key={item}>{item}</li>
+            {warnings.map((item, i) => (
+              <li key={`${i}-${item}`}>{item}</li>
             ))}
           </ul>
         </Alert>

@@ -1,3 +1,5 @@
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, status
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
@@ -8,6 +10,8 @@ from app.routers.pdf import MAX_PDF_BYTES, is_pdf_upload
 from app.schemas.extraction import ExtractionRequest, ExtractionResponse
 from app.services.extraction import extract_vendor_data
 from app.services.pdf import extract_text, render_pages
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/extraction", tags=["extraction"])
 
@@ -50,6 +54,7 @@ async def extract_pdf(file: UploadFile, db: Session = Depends(get_db)) -> Extrac
     try:
         text = await run_in_threadpool(extract_text, pdf_bytes)
     except Exception:  # noqa: BLE001
+        logger.warning("Text extraction failed; continuing with page images", exc_info=True)
         text = ""
 
     # Pages are rendered lazily — only if the text-only step needs escalation.

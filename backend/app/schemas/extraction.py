@@ -8,7 +8,8 @@ class PdfParseResponse(BaseModel):
 
 
 class ExtractionRequest(BaseModel):
-    text: str
+    # Generous cap; the service additionally trims what it sends to the model.
+    text: str = Field(max_length=500_000)
 
 
 def _none_to_empty(value: object) -> object:
@@ -33,8 +34,8 @@ def _to_number(value: object) -> object:
     return value
 
 
-# camelCase on the wire — matches the AI's JSON output format and what the
-# frontend's extraction flow already consumes.
+# camelCase on the wire — the API format the frontend's extraction flow
+# consumes (the model's own output format is mapped in services/extraction.py).
 class OrderLineData(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 

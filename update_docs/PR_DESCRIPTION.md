@@ -27,9 +27,9 @@ Acme reported that uploading vendor quotes produced wrong or empty fields, and t
 3. **New prompt plus a strict JSON schema at temperature 0.** The model labels every line (`item`, `shipping`, `fee`, `tax`, `discount`, `alternative`, `optional`, `subtotal`). Code drops alternatives and subtotals and tells the requester what was left out.
 4. **Rules enforced in code, not left to the prompt:**
    - Vendor name = "Legal name (Brand)" or the single printed name. In the text step, names that don't appear in the PDF text are discarded, so a vendor the model completed from its own knowledge (like "Apple Inc.") never reaches the form.
-   - A vendor identical to the customer is left empty.
+   - The customer's own name is never used as the vendor (compared without legal suffix, so "Lio Technologies" = "Lio Technologies, Inc.").
    - Department is the printed department, otherwise the customer company, and never a person.
-   - Shipping, fees and tax are normalised to 1 × amount, so the form's line recalculation keeps the total correct.
+   - Shipping, fees, tax and discounts are normalised to 1 × amount, so the form's line recalculation keeps the total correct. An item with a total but no readable quantity or price becomes 1 × total and is flagged.
 5. **Plausibility checks:** required fields, quantity × unit price, line sum against the printed grand total, and the format of a 9-digit US EIN.
 6. **Tiered extraction (new `POST /extraction/pdf`):**
    - **Step 1: text only.** If all checks pass, done.
@@ -56,14 +56,15 @@ So 0 crashes in 15 extractions, and 14 of 15 fully correct. The 15th was flagged
 
 ## Testing
 
-- `backend/tests/test_extraction.py`: 42 new offline tests with a stubbed model, covering the schema, line handling, checks, vendor rules, cascade, merge and upload validation. The full suite passes (53 tests).
+- `backend/tests/test_extraction.py`: 53 new offline tests with a stubbed model, covering the schema, line handling, checks, vendor rules, cascade, merge, PDF reading fallbacks, and upload validation and errors. The full suite passes (65 tests).
 - Frontend: `next build` (lint and type check) passes.
 - Live: 3 × 5 quotes as above.
 
 ## Trade-offs
 
 - **Latency and cost:** escalated quotes make two model calls (about 10–14 s instead of 4–8 s). Images are only rendered and sent when the text step fails a check, and at most 3 pages.
-- **Image-only legal names are kept out on purpose.** A legal name is adopted only if it also appears in the PDF text, so names the model makes up are never used. A legal name printed only as an image is lost; the brand name stays.
+- **Image-only legal names are kept out on purpose, when the text has a vendor.** If the text step found a vendor, a longer name from the images is adopted only if it also appears in the PDF text, so names the model makes up aren't used; a legal name printed only as an image is lost and the brand name stays. If the text step found no vendor, the name from the images is used, with a note to check it.
+- **Latency guards.** Shared OpenAI client with a 60 s timeout and one retry; no DB connection held during model calls (commodity groups cached per process); quote text capped at 60k characters for the prompt; PDF work in the thread pool, rendering serialised because PDFium isn't thread-safe; provider errors logged, not shown to users.
 - **Model kept at `gpt-4o-mini`.** In a side test, `gpt-4o` was more accurate on categories and cheaper for images but more expensive for text. I deferred the decision to the commodity-group work below.
 - **New dependencies:** `pypdfium2` and `pillow`, for page rendering.
 
@@ -76,7 +77,6 @@ So 0 crashes in 15 extractions, and 14 of 15 fully correct. The 15th was flagged
 
 ## Setup notes
 
-- `.env.example` no longer contains an API key; `.env` is git-ignored.
 - Running locally needs `OPENAI_API_KEY` in `.env`, then `docker compose up --build` (the image installs the new dependencies).
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

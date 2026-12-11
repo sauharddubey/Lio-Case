@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, status
+from fastapi.concurrency import run_in_threadpool
 
 from app.core.deps import get_current_user
 from app.schemas.extraction import PdfParseResponse
@@ -35,7 +36,8 @@ async def parse_pdf(file: UploadFile) -> PdfParseResponse:
         )
 
     try:
-        text = extract_text(pdf_bytes)
+        # CPU-bound: keep it off the event loop.
+        text = await run_in_threadpool(extract_text, pdf_bytes)
     except Exception:  # noqa: BLE001 — mirror the original catch-all
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,

@@ -325,18 +325,7 @@ export const articles = {
 // PDF + extraction
 // ============================================================================
 
-export const pdf = {
-  parse(file: File): Promise<{ text: string }> {
-    const formData = new FormData();
-    formData.append('file', file);
-    return apiFetch('/pdf/parse', { formData });
-  },
-};
-
 export const extraction = {
-  extract(text: string): Promise<ExtractionResponse> {
-    return apiFetch('/extraction', { body: { text } });
-  },
   /** Upload a PDF; the backend escalates from text to page images only when needed. */
   extractPdf(file: File): Promise<ExtractionResponse> {
     const formData = new FormData();

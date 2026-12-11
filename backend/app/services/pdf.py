@@ -2,6 +2,7 @@ import base64
 import io
 import logging
 import re
+import threading
 
 import pypdfium2 as pdfium
 from pypdf import PdfReader
@@ -15,6 +16,11 @@ MAX_IMAGE_PAGES = 3
 RENDER_SCALE = 1.5  # ~108 dpi: small footer print stays legible
 JPEG_QUALITY = 80
 
+# PDFium is not thread-safe, not even across separate documents, and FastAPI
+# runs rendering in a thread pool. Rendering takes well under a second, so
+# serialising it costs little.
+_PDFIUM_LOCK = threading.Lock()
+
 
 def render_pages(pdf_bytes: bytes, max_pages: int = MAX_IMAGE_PAGES) -> list[str]:
     """Render the first pages of a PDF as base64-encoded JPEGs.
@@ -22,6 +28,11 @@ def render_pages(pdf_bytes: bytes, max_pages: int = MAX_IMAGE_PAGES) -> list[str
     Returns an empty list if the PDF cannot be rendered; extraction then falls
     back to text only.
     """
+    with _PDFIUM_LOCK:
+        return _render_pages(pdf_bytes, max_pages)
+
+
+def _render_pages(pdf_bytes: bytes, max_pages: int) -> list[str]:
     try:
         document = pdfium.PdfDocument(pdf_bytes)
     except Exception:  # noqa: BLE001 — a render failure must not block extraction

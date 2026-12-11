@@ -53,11 +53,10 @@ The checks that decide the escalation are code, not the model's own confidence:
 
 | Check | Fails when |
 |---|---|
-| Required fields | Vendor, tax ID, order lines or total is empty |
-| Line arithmetic | quantity × unit price ≠ line total (beyond rounding) |
-| Totals | Sum of the lines ≠ the quote's printed grand total |
+| Required fields | Vendor, tax ID, order lines or total is empty. In the text step, a vendor name that isn't printed in the PDF text, or that is the customer's own name, is discarded and so counts as missing |
+| Line arithmetic | quantity × unit price ≠ line total, beyond $0.02 or 0.5 % (unit prices are printed rounded to cents); an item with a total but no quantity or unit price is also flagged |
+| Totals | Sum of the lines ≠ the quote's printed grand total (beyond $0.02) |
 | Tax ID format | Not a 9-digit US EIN (e.g. a corporation number was picked up instead) |
-| Vendor grounding | In the text step, the vendor name does not appear in the PDF text |
 
 ### What the model does and what the code does
 
@@ -70,9 +69,9 @@ flowchart LR
         A4["grandTotal, vatId, department,<br/>title, commodityGroupId"]
     end
     subgraph Code["Code (deterministic rules)"]
-        B1["Vendor = 'Legal (Brand)' or the single printed name;<br/>names not in the text are discarded;<br/>vendor = customer → left empty"]
+        B1["Vendor = 'Legal (Brand)' or the single printed name;<br/>names not in the text are discarded;<br/>the customer's own name is discarded"]
         B2["Drop alternative / optional / subtotal lines,<br/>tell the requester what was left out"]
-        B3["Shipping / fee / tax → 1 × amount"]
+        B3["Shipping / fee / tax / discount → 1 × amount;<br/>item without qty or price → 1 × total, flagged"]
         B4["Department: the printed department, else the customer company<br/>(never a person)"]
         B5["Arithmetic, totals and EIN checks"]
     end
@@ -126,7 +125,9 @@ sequenceDiagram
 | `backend/pyproject.toml` | Adds `pypdfium2` and `pillow` for page rendering |
 | `frontend/.../new-request/page.tsx` | One upload call; shows missing fields and all warnings in a review box |
 | `frontend/src/lib/api/index.ts` | `extraction.extractPdf()`; `warnings` / `extractionMode` types |
-| `backend/tests/test_extraction.py` | 42 offline tests with a stubbed model (cascade, merge, checks, vendor rules) |
+| `backend/app/services/llm.py` | New: one shared OpenAI client with a 60 s timeout and one retry |
+| `backend/app/main.py` | Logging configured; `/health` answered on the event loop |
+| `backend/tests/test_extraction.py` | 53 offline tests with a stubbed model (cascade, merge, checks, vendor rules, PDF reading, upload errors) |
 
 ## Cost and latency
 
@@ -134,9 +135,18 @@ sequenceDiagram
 - Escalated quotes need a second call with images: about 10–14 s.
 - Pages are rendered only when step 2 runs, and at most 3 pages are sent.
 
+Measures that keep the server responsive:
+
+- **Bounded model calls.** One shared OpenAI client per process (connection reuse) with a 60 s timeout and one retry, instead of the SDK defaults (600 s, 2 retries).
+- **No database connection held during model calls.** Commodity groups are loaded once per process (they're reference data), and the request's session is released before the model is called.
+- **Bounded prompts.** Quote text over 60k characters is cut to its head (items) and tail (totals, signature); the text endpoint rejects inputs over 500k characters.
+- **Slow work off the event loop.** PDF parsing and rendering run in the thread pool; PDF rendering is serialised with a lock, because PDFium isn't thread-safe.
+- **Operations.** `/health` is async, so it isn't queued behind slow calls. Application logs are enabled. Provider error details go to the log, never to the browser.
+
 ## Known limitations
 
 - **Commodity group** is still chosen by the model from all 2,000 groups and is often off (e.g. "Office Equipment" for a grinding machine). This is addressed separately with Acme's booking rules.
-- **Image-only legal names** are only adopted when they also appear in the PDF text, so that a name the model filled in from its own knowledge (as with "Apple Inc.") is never used. A legal name printed only as an image keeps the brand name.
+- **Image-only names.** When the text step already found a vendor, a longer name from the images (e.g. the legal name) is only adopted if it also appears in the PDF text, so a name the model filled in from its own knowledge (as with "Apple Inc.") isn't used. When the text step found no vendor at all, the name read from the images is used, with a note asking the requester to check it.
+- **US tax IDs only.** The tax ID check expects a 9-digit EIN; other formats are flagged for review.
 - **Missed tax lines:** the model occasionally misses a tax line in both steps. The totals check catches this every time and asks the requester to review.
 - **Validated on five quotes.** Very different layouts may surface new cases; the checks are the safety net.
