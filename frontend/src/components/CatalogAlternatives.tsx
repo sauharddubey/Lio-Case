@@ -2,8 +2,8 @@
 
 import type { ArticleSuggestion } from '@/lib/api';
 
-const usd = (value: number) =>
-  value.toLocaleString('en-US', { style: 'currency', currency: 'USD' });
+const money = (value: number, currency = 'USD') =>
+  value.toLocaleString('en-US', { style: 'currency', currency });
 
 interface CatalogAlternativesProps {
   alternatives: ArticleSuggestion[];
@@ -64,7 +64,7 @@ export function CatalogAlternatives({ alternatives, audience, onDismiss }: Catal
               <p className="mt-0.5 text-xs text-gray-600">
                 {s.supplierName ?? 'Unknown supplier'} · #{s.articleNumber} ·{' '}
                 <span className="font-medium text-ink">
-                  {usd(s.unitPrice)} / {s.unit}
+                  {money(s.unitPrice, s.currency)} / {s.unit}
                 </span>
                 {s.minQuantity > 1 && (
                   <span className={s.meetsMinQuantity ? '' : 'text-amber-700'}>
@@ -75,12 +75,12 @@ export function CatalogAlternatives({ alternatives, audience, onDismiss }: Catal
             </div>
             {s.totalSavings !== null && s.totalSavings > 0 && (
               <span className="shrink-0 self-start rounded-full bg-green-100 px-2 py-0.5 text-xs font-semibold text-green-800 sm:self-center">
-                {usd(s.totalSavings)} cheaper
+                {money(s.totalSavings, s.currency)} cheaper
               </span>
             )}
             {s.totalSavings !== null && s.totalSavings < 0 && (
               <span className="shrink-0 self-start rounded-full bg-gray-100 px-2 py-0.5 text-xs text-gray-600 sm:self-center">
-                {usd(-s.totalSavings)} more than quoted
+                {money(-s.totalSavings, s.currency)} more than quoted
               </span>
             )}
           </li>

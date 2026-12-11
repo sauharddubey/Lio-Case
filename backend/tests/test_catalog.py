@@ -1,4 +1,4 @@
-"""Tests for catalog suggestions (negotiated prices) and order-line article links.
+"""Tests for catalog alternatives (negotiated prices) and the snapshot on requests.
 
 Unit tests stub the model; API tests run against the seeded in-memory DB from
 test_smoke (keyword matching, since no API key is configured in tests).
@@ -71,6 +71,9 @@ class _FakeDB:
     def scalars(self, _stmt):
         return CATALOG
 
+    def close(self):
+        pass
+
 
 LAPTOP = 'Business laptop 13" ultralight / 16 GB / 1 TB'
 MOSS = "Custom moss wall, preserved reindeer moss, made to measure"
@@ -85,7 +88,7 @@ def _match(line, generic, *matches):
 def model(monkeypatch):
     monkeypatch.setattr(settings, "openai_api_key", "test-key")
 
-    def install(output=None, error=None):
+    def install(output=None, error=None, finish_reason="stop"):
         calls = []
 
         def create(**kwargs):
@@ -93,13 +96,23 @@ def model(monkeypatch):
             if error:
                 raise error
             msg = SimpleNamespace(content=json.dumps(output))
-            return SimpleNamespace(choices=[SimpleNamespace(message=msg)])
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=msg, finish_reason=finish_reason)]
+            )
 
         fake = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
-        monkeypatch.setattr(svc, "OpenAI", lambda **_: fake)
+        fake.with_options = lambda **_: fake
+        monkeypatch.setattr(svc, "get_client", lambda: fake)
         return calls
 
     return install
+
+
+@pytest.fixture(autouse=True)
+def _empty_match_cache():
+    svc._match_cache.clear()
+    yield
+    svc._match_cache.clear()
 
 
 def test_semantic_match_orders_offers_by_min_quantity_then_price(model):
@@ -154,12 +167,78 @@ def test_match_needs_a_shared_word_with_line_or_generic_name(model):
     assert offers == [[]]
 
 
-def test_equivalent_and_same_unit_ranked_first(model):
-    model({"lines": [_match(0, "moss panel", (MOSS, "similar"), (LAPTOP, "similar"))]})
+def test_articles_in_the_lines_unit_ranked_first(model):
+    # the matcher lists the laptop first; the moss wall is sold per sq ft like the line
+    model({"lines": [_match(0, "moss panel", (LAPTOP, "similar"), (MOSS, "similar"))]})
     offers, _ = svc.suggest_articles(
         [svc.LineQuery("Moss panel laptop", 1, "sq ft", 50)], uuid.uuid4(), _FakeDB()
     )
-    assert offers[0][0].article.description == MOSS  # sold per sq ft like the line
+    assert offers[0][0].article.description == MOSS
+
+
+def test_equivalent_ranked_before_similar(model):
+    model({"lines": [_match(0, "laptop", (MOSS, "similar"), (LAPTOP, "equivalent"))]})
+    offers, _ = svc.suggest_articles(
+        [svc.LineQuery("Laptop with moss sleeve", 1, "sq ft", 50)], uuid.uuid4(), _FakeDB()
+    )
+    assert offers[0][0].article.description == LAPTOP and offers[0][0].fit == "equivalent"
+
+
+def test_offers_in_a_comparable_unit_ranked_first_within_an_article(model, monkeypatch):
+    per_piece = _article("Toner cartridge black, high-yield", 139)
+    per_pack = _article("Toner cartridge black, high-yield", 99, unit="pack")
+    monkeypatch.setattr(_FakeDB, "scalars", lambda self, _stmt: [per_pack, per_piece])
+    model({"lines": [_match(0, "toner", ("Toner cartridge black, high-yield", "equivalent"))]})
+    offers, _ = svc.suggest_articles(
+        [svc.LineQuery("Black toner", 2, "pieces", 150)], uuid.uuid4(), _FakeDB()
+    )
+    assert [o.article.unit for o in offers[0]] == ["piece", "pack"]  # cheaper pack last
+    assert offers[0][0].total_savings == 22.0 and offers[0][1].total_savings is None
+
+
+def test_no_savings_against_offers_in_another_currency(model, monkeypatch):
+    eur = _article("Toner cartridge black, high-yield", 100)
+    eur.currency = "EUR"
+    monkeypatch.setattr(_FakeDB, "scalars", lambda self, _stmt: [eur])
+    model({"lines": [_match(0, "toner", ("Toner cartridge black, high-yield", "equivalent"))]})
+    offers, _ = svc.suggest_articles(
+        [svc.LineQuery("Black toner", 2, "pieces", 150)], uuid.uuid4(), _FakeDB()
+    )
+    assert offers[0][0].savings_per_unit is None
+
+
+def test_descriptions_differing_only_in_case_are_one_article(model, monkeypatch):
+    a = _article("Toner cartridge black, high-yield", 139, supplier="A")
+    b = _article("TONER  cartridge black, high-yield", 120, supplier="B")
+    monkeypatch.setattr(_FakeDB, "scalars", lambda self, _stmt: [a, b])
+    model({"lines": [_match(0, "toner", ("toner cartridge black, high-yield", "equivalent"))]})
+    offers, _ = svc.suggest_articles(
+        [svc.LineQuery("Black toner", 1, "piece", 150)], uuid.uuid4(), _FakeDB()
+    )
+    assert [o.article.supplier.name for o in offers[0]] == ["B", "A"]
+
+
+def test_matches_are_cached_and_reused_across_quantity_and_price_changes(model):
+    calls = model({"lines": [_match(0, "toner", ("Toner cartridge black, high-yield", "equivalent"))]})
+    org = uuid.uuid4()
+    first, _ = svc.suggest_articles([svc.LineQuery("Black toner", 2, "pieces", 150)], org, _FakeDB())
+    again, mode = svc.suggest_articles(
+        [svc.LineQuery("black  TONER", 10, "piece", 140)], org, _FakeDB()
+    )
+    assert len(calls) == 1 and mode == "semantic"
+    assert again[0][0].total_savings == 10.0  # offers recomputed for the new quantity/price
+    # another organization never sees this cache entry
+    svc.suggest_articles([svc.LineQuery("Black toner", 2, "pieces", 150)], uuid.uuid4(), _FakeDB())
+    assert len(calls) == 2
+
+
+def test_truncated_model_output_falls_back_to_keywords(model):
+    model({"lines": []}, finish_reason="length")
+    offers, mode = svc.suggest_articles(
+        [svc.LineQuery("Toner cartridge black high-yield", 2, "pieces", 150)],
+        uuid.uuid4(), _FakeDB(),
+    )
+    assert mode == "keyword" and offers[0]
 
 
 def test_model_cannot_invent_catalog_articles(model):
@@ -296,24 +375,37 @@ def test_snapshot_cannot_be_skipped_by_the_client():
     assert toner["catalog_matches"]
 
 
-def test_snapshot_is_kept_on_edit_and_refreshed_when_lines_change():
+def test_snapshot_is_kept_on_edit_and_refreshed_when_lines_change(monkeypatch):
+    from app.routers import requests as requests_router
+
+    checks = []
+    real_snapshot = requests_router.catalog_snapshot
+
+    def counting_snapshot(*args, **kwargs):
+        checks.append(1)
+        return real_snapshot(*args, **kwargs)
+
+    monkeypatch.setattr(requests_router, "catalog_snapshot", counting_snapshot)
     token = _token("admin@acme.com")
     created = client.post("/requests", json=_request_payload(), headers=_auth(token)).json()
     rid = created["id"]
     before = min(created["order_lines"], key=lambda line: line["line_order"])["catalog_matches"]
+    assert len(checks) == 1
 
     update = _request_payload()
     update["title"] = update.pop("titleShortDescription") + " (renamed)"
     r = client.put(f"/requests/{rid}", json=update, headers=_auth(token))
     assert r.status_code == 200, r.text
     same = min(r.json()["order_lines"], key=lambda line: line["line_order"])["catalog_matches"]
-    assert same == before  # lines unchanged -> snapshot kept
+    assert same == before and len(checks) == 1  # lines unchanged -> no new check
 
     changed = _request_payload(description="Ergonomic standing desk converter", unit_price=300)
     changed["title"] = changed.pop("titleShortDescription")
     r = client.put(f"/requests/{rid}", json=changed, headers=_auth(token))
+    assert r.status_code == 200, r.text
+    assert len(checks) == 2  # lines changed -> checked again
     lines = sorted(r.json()["order_lines"], key=lambda line: line["line_order"])
-    assert lines[0]["catalog_matches"] != before  # re-checked for the new line
+    assert lines[0]["catalog_matches"] != before
 
 
 def test_other_organizations_get_no_matches_from_acmes_catalog():

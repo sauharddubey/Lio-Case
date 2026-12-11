@@ -74,9 +74,7 @@ export interface ArticleSuggestion {
   articleId: string;
   articleNumber: string;
   description: string;
-  supplierId: string;
   supplierName: string | null;
-  supplierVatId: string | null;
   unitPrice: number;
   currency: string;
   unit: string;

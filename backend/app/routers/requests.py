@@ -18,6 +18,7 @@ from app.models import (
 )
 from app.schemas.requests import (
     ApprovalDecision,
+    OrderLineIn,
     RequestActivityOut,
     RequestCreate,
     RequestOut,
@@ -80,12 +81,16 @@ def _validate_commodity_group(db: Session, commodity_group_id: int) -> None:
 
 
 def _catalog_check(
-    db: Session, organization_id: uuid.UUID, lines: list
+    db: Session,
+    organization_id: uuid.UUID,
+    lines: list[OrderLineIn],
+    release_db: bool = False,
 ) -> tuple[list[list[dict] | None], str | None]:
     """Snapshot catalog alternatives per order line, plus an activity summary.
 
     Runs on the server at submission, so the approver always sees the check,
     whatever the client did. Never blocks the request (see catalog_snapshot).
+    Matches are cached, so after the form's preview this needs no model call.
     """
     snapshot = catalog_snapshot(
         [
@@ -99,6 +104,7 @@ def _catalog_check(
         ],
         organization_id,
         db,
+        release_db,
     )
     matched = sum(1 for matches in snapshot if matches)
     if not matched:
@@ -222,8 +228,10 @@ def create_request(
     _validate_commodity_group(db, payload.commodity_group_id)
     _enforce_required_fields(db, membership.organization_id, payload)
 
+    # Nothing loaded so far is modified later, so the connection can be
+    # released while the (possibly uncached) catalog check runs.
     catalog, catalog_summary = _catalog_check(
-        db, membership.organization_id, payload.order_lines
+        db, membership.organization_id, payload.order_lines, release_db=True
     )
 
     # Vendor fields are already cleaned up during extraction, so we can persist

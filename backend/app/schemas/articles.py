@@ -52,9 +52,7 @@ class ArticleSuggestion(BaseModel):
     article_id: uuid.UUID = Field(alias="articleId")
     article_number: str = Field(alias="articleNumber")
     description: str
-    supplier_id: uuid.UUID = Field(alias="supplierId")
     supplier_name: str | None = Field(default=None, alias="supplierName")
-    supplier_vat_id: str | None = Field(default=None, alias="supplierVatId")
     unit_price: float = Field(alias="unitPrice")
     currency: str
     unit: str

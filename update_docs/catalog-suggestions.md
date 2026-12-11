@@ -46,7 +46,7 @@ flowchart LR
     F -- no --> M["One model call for all lines:<br/>generic name + exact catalog descriptions"]
     M -. "no key / failure" .-> K["Keyword fallback"]
     M --> G["Guards: exact catalog text only;<br/>must share a word with the line"]
-    G --> O["Offers per article (code):<br/>equivalent → same unit → min. qty met → cheapest"]
+    G --> O["Rank (code): equivalent → sold in the line's unit → matcher order;<br/>within an article: comparable unit → min. qty met → cheapest"]
     K --> O
     O --> V["Saving only for 'equivalent' in a comparable unit"]
 ```
@@ -55,11 +55,19 @@ flowchart LR
 
 - **The model matches, code prices.** Descriptions rarely share words ("MacBook Air" vs. "Business laptop 13\" ultralight"), so one model call maps all lines to Acme's 393 distinct catalog descriptions (about 5k tokens). Prices, minimum quantities, units and savings are plain code.
 - **Guards against false matches.** The model must answer with an exact catalog description (not an index, which it confused in a first version: a grinding machine was mapped to a laptop). It first names what is being bought, and a match must share a word with the line or that name.
-- **The server is the source of truth.** It runs the check at submission and stores a snapshot, so the approver sees the check even if a client skips it. Approvers see what the requester saw, even if catalog prices change later. The check never blocks a submission: if it fails, the lines are stored as "not checked".
+- **The server is the source of truth.** It runs the check at submission and stores a snapshot, so the approver sees the check even if a client skips it, as it was at submission, even if catalog prices change later. The check never blocks a submission: if it fails, the lines are stored as "not checked".
 - **When the check re-runs on edit:** only when the order lines change; otherwise the snapshot is kept.
-- **Savings only when like-for-like.** "Similar" articles and incomparable units show no saving. A dearer catalog offer is shown as "$X more than quoted".
+- **Savings only when like-for-like.** "Similar" articles, incomparable units and offers in another currency show no saving. A dearer catalog offer is shown as "$X more than quoted".
 - **Catalog `quantity` = minimum order quantity**, inferred from the data (to confirm with Acme).
 - **Tenant isolation.** Only the caller's organization's catalog is searched.
+
+### Latency
+
+- **Matches are cached** per organization, catalog version and line description and unit, for an hour (in-process LRU, 5,000 entries). The form's preview and the server-side check on submit share one model call, so submitting after the preview costs a database query instead of 2–10 s; changing a quantity or price never calls the model again. Prices and savings are always recomputed from the database, and any change to the catalog's descriptions starts a new cache version.
+- **Bounded model calls.** Matching uses the shared client with a 20 s timeout and no retry; output tokens scale with the number of lines, and a truncated answer is treated as a failure (keyword fallback) rather than parsed. Requests are capped at 200 order lines.
+- **No database connection held during model calls** on the preview and on create: the session is released once the catalog is loaded. (On edit, the loaded request is still modified afterwards, so the connection is kept; with the cache, edits rarely call the model.)
+- **Prompt caching.** The static catalog comes before the request lines in the prompt, so the provider can reuse its cached prefix.
+- **No double submit.** The Create button is disabled while saving and says "Checking catalog and saving…".
 
 ## Results on Acme's quotes
 
@@ -89,11 +97,11 @@ flowchart LR
 | `frontend/.../new-request/page.tsx` | Preview after extraction and via "Check catalog prices" |
 | `frontend/.../requests/[id]/page.tsx` | Banner and per-line alternatives for approvers |
 | `frontend/.../approvals/page.tsx` | "N lines in catalog" badge; titles link to the request |
-| `backend/tests/test_catalog.py` | 29 tests: matching, guards, savings, fallback, snapshot on create/edit, client can't skip it, failure never blocks, tenant isolation |
+| `backend/tests/test_catalog.py` | 35 tests: matching, guards, ranking, savings (unit, currency), cache, truncation fallback, snapshot on create/edit, client can't skip it, failure never blocks, tenant isolation |
 
 ## Limitations and next steps
 
-- **The preview and the submitted check can differ slightly.** The model isn't fully deterministic, so the requester's preview may show one fewer "similar" match than the approver sees (seen once in testing: 1 vs. 2 lines). The approver's snapshot is authoritative. Caching matches per organization and line text would make them identical.
+- **Preview and snapshot match while the cache holds** (one hour, same process). After that, or across several server processes, a new model call may differ slightly, since the model isn't fully deterministic (seen once in testing: 1 vs. 2 lines). The approver's snapshot is authoritative. A shared cache (e.g. Redis) would extend this across processes.
 - **The bonus rule (no approval under $2,000), if built,** should still route requests with catalog matches to approval; otherwise small purchases bypass this control.
 - **No size conversion yet** (per piece ↔ per sq ft), so made-to-measure items show no saving.
 - **Reporting:** with the snapshot stored, "spend that had a catalog alternative" per organization is a simple query.

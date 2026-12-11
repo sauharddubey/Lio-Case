@@ -11,22 +11,28 @@ Two stages:
 2. **Offers** - deterministic code: every supplier offer for a matched
    description, its negotiated price, minimum order quantity, unit
    compatibility and the saving against the price on the request.
+
+Matches (not offers) are cached per organization, catalog version and line
+description, so the preview in the form and the server-side check on submit
+share one model call, and price/quantity edits don't trigger a new one.
 """
 import json
 import logging
 import math
 import re
+import threading
+import time
 import uuid
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from dataclasses import dataclass
 
-from openai import OpenAI
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.config import settings
 from app.models import Article
 from app.schemas.articles import ArticleSuggestion
+from app.services.llm import get_client
 
 logger = logging.getLogger(__name__)
 
@@ -37,9 +43,19 @@ MAX_DESCRIPTIONS_IN_PROMPT = 600
 KEYWORD_PRESELECTION = 60
 KEYWORD_MIN_SCORE = 0.3
 
-# Positions that are part of a quote but never a catalog purchase.
+# Matching is a nice-to-have on the request path: fail fast and fall back to
+# keywords instead of waiting (the shared client's default is 60 s + 1 retry).
+MATCH_TIMEOUT_SECONDS = 20
+# Output tokens per line (generic name + up to 3 copied descriptions) and cap.
+MATCH_TOKENS_PER_LINE = 150
+MATCH_MAX_TOKENS = 8000
+
+# Prices on requests are in USD; savings are only computed against USD offers.
+REQUEST_CURRENCY = "USD"
+
+# Quote-level positions (as lump sums) that are never a catalog purchase.
 _NON_CATALOG_LINE = re.compile(
-    r"\b(sales\s+tax|tax|vat|shipping|freight|surcharge|recycling\s+fee|handling)\b",
+    r"\b(tax|vat|shipping|freight|surcharge|recycling\s+fee|handling)\b",
     re.IGNORECASE,
 )
 
@@ -108,7 +124,7 @@ class Offer:
 
 
 def is_catalog_line(line: LineQuery) -> bool:
-    """Shipping, tax and fee positions are never matched against the catalog."""
+    """Quote-level (lump-sum) shipping, tax and fee positions are never matched."""
     if not line.description.strip():
         return False
     # Quote-level amounts (shipping, tax, fees) are lump sums; a catalog
@@ -118,6 +134,56 @@ def is_catalog_line(line: LineQuery) -> bool:
     ):
         return False
     return not re.match(r"^\s*(sales\s+)?tax\b", line.description, re.IGNORECASE)
+
+
+# ---------------------------------------------------------------------------
+# Match cache
+# ---------------------------------------------------------------------------
+class _MatchCache:
+    """Small thread-safe LRU with expiry for semantic matches.
+
+    Key: (organization, catalog version, normalised description, unit).
+    Value: [(catalog description, fit)]. Only matches are cached; offers,
+    prices and savings are always computed fresh from the database.
+    """
+
+    def __init__(self, max_entries: int = 5000, ttl_seconds: int = 3600):
+        self.max_entries = max_entries
+        self.ttl = ttl_seconds
+        self._data: OrderedDict[tuple, tuple[float, list[tuple[str, str]]]] = OrderedDict()
+        self._lock = threading.Lock()
+
+    def get(self, key: tuple) -> list[tuple[str, str]] | None:
+        with self._lock:
+            hit = self._data.get(key)
+            if hit is None or hit[0] < time.monotonic():
+                self._data.pop(key, None)
+                return None
+            self._data.move_to_end(key)
+            return hit[1]
+
+    def put(self, key: tuple, value: list[tuple[str, str]]) -> None:
+        with self._lock:
+            self._data[key] = (time.monotonic() + self.ttl, value)
+            self._data.move_to_end(key)
+            while len(self._data) > self.max_entries:
+                self._data.popitem(last=False)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._data.clear()
+
+
+_match_cache = _MatchCache()
+
+
+def _cache_key(organization_id: uuid.UUID, catalog_version: int, query: LineQuery) -> tuple:
+    return (
+        str(organization_id),
+        catalog_version,
+        _normalise_text(query.description),
+        normalize_unit(query.unit),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -211,11 +277,18 @@ def _semantic_matches(
     """
     shown = sorted({i for ids in candidates.values() for i in ids})
     catalog = "\n".join(f"- {descriptions[i]}" for i in shown)
+    # Description and unit only: matches don't depend on quantity or price,
+    # which keeps them cacheable across edits.
     requested = "\n".join(
-        f"L{n}: {q.description} ({q.quantity:g} {q.unit})".strip() for n, q in lines.items()
+        f"L{n}: {q.description}" + (f" (sold per {q.unit})" if q.unit else "")
+        for n, q in lines.items()
     )
+    # The static catalog comes first so the provider can reuse its prompt cache.
     prompt = f"""Match purchase request lines to an internal catalog of articles with
 negotiated prices.
+
+CATALOG:
+{catalog}
 
 For each request line:
 1. genericName: name in 1-3 plain words what is being bought (e.g. "laptop",
@@ -228,21 +301,21 @@ For each request line:
    Return an empty list if the catalog has nothing of the same kind. Never return an
    article of a different kind just because it is the closest thing in the catalog.
 
-REQUEST LINES (line number: description (quantity unit)):
-{requested}
+REQUEST LINES:
+{requested}"""
 
-CATALOG:
-{catalog}"""
-
-    client = OpenAI(api_key=settings.openai_api_key)
+    client = get_client().with_options(timeout=MATCH_TIMEOUT_SECONDS, max_retries=0)
     response = client.chat.completions.create(
         model=settings.openai_model,
         messages=[{"role": "user", "content": prompt}],
         response_format={"type": "json_schema", "json_schema": _MATCH_SCHEMA},
-        max_completion_tokens=2000,
+        max_completion_tokens=min(MATCH_MAX_TOKENS, 200 + MATCH_TOKENS_PER_LINE * len(lines)),
         temperature=0,
     )
-    raw = json.loads(response.choices[0].message.content or "{}")
+    choice = response.choices[0]
+    if choice.finish_reason == "length":
+        raise ValueError("catalog matching output was truncated")
+    raw = json.loads(choice.message.content or "{}")
 
     lookup = {_normalise_text(descriptions[i]): i for i in shown}
     result: dict[int, list[tuple[int, str]]] = {}
@@ -292,8 +365,13 @@ def _offer(article: Article, fit: str, query: LineQuery) -> Offer:
     unit_comparable = normalize_unit(query.unit) == normalize_unit(article.unit)
     savings_per_unit = None
     total_savings = None
-    # A saving is only meaningful for the same product in the same unit.
-    if fit == "equivalent" and unit_comparable and query.unit_price > 0:
+    # A saving is only meaningful for the same product, unit and currency.
+    if (
+        fit == "equivalent"
+        and unit_comparable
+        and article.currency == REQUEST_CURRENCY
+        and query.unit_price > 0
+    ):
         savings_per_unit = round(query.unit_price - price, 2)
         if query.quantity > 0:
             total_savings = round(savings_per_unit * query.quantity, 2)
@@ -308,12 +386,21 @@ def _offer(article: Article, fit: str, query: LineQuery) -> Offer:
 
 
 def suggest_articles(
-    lines: list[LineQuery], organization_id: uuid.UUID, db: Session
+    lines: list[LineQuery],
+    organization_id: uuid.UUID,
+    db: Session,
+    release_db: bool = False,
 ) -> tuple[list[list[Offer]], str]:
     """Return catalog offers per line (same order as ``lines``) and the matching mode.
 
-    Offers per line are sorted: best-matching article first; within it,
-    offers whose minimum order quantity is met first, then by price.
+    Per line: equivalent articles before similar ones, articles sold in the
+    line's unit first, then the matcher's order; within an article, offers in
+    a comparable unit first, then those whose minimum order quantity is met,
+    then cheapest first.
+
+    ``release_db=True`` closes the session after the catalog is loaded, so a
+    slow model call doesn't hold a pooled connection. Only pass it when the
+    caller has no loaded objects it still needs to modify.
     """
     articles = list(
         db.scalars(
@@ -322,32 +409,57 @@ def suggest_articles(
             .options(joinedload(Article.supplier))
         )
     )
+    if release_db:
+        db.close()
     empty: list[list[Offer]] = [[] for _ in lines]
     queries = {n: q for n, q in enumerate(lines) if is_catalog_line(q)}
     if not articles or not queries:
         return empty, "none"
 
+    # Group by normalised description, so case/spacing variants are one article.
     by_description: dict[str, list[Article]] = defaultdict(list)
     for article in articles:
-        by_description[article.description.strip()].append(article)
-    descriptions = sorted(by_description)
+        by_description[_normalise_text(article.description)].append(article)
+    descriptions = sorted(group[0].description.strip() for group in by_description.values())
+    groups = [by_description[_normalise_text(d)] for d in descriptions]
     index = _KeywordIndex(descriptions)
+    # Any change to the catalog's descriptions invalidates cached matches.
+    catalog_version = hash(tuple(descriptions))
+    position = {d: i for i, d in enumerate(descriptions)}
 
     mode = "keyword"
     matches: dict[int, list[tuple[int, str]]] | None = None
     if settings.openai_api_key:
-        if len(descriptions) <= MAX_DESCRIPTIONS_IN_PROMPT:
-            candidates = {n: list(range(len(descriptions))) for n in queries}
-        else:
-            candidates = {
-                n: [i for i, _ in index.rank(q.description, KEYWORD_PRESELECTION)]
-                for n, q in queries.items()
-            }
-        try:
-            matches = _semantic_matches(queries, descriptions, candidates)
+        matches = {}
+        uncached: dict[int, LineQuery] = {}
+        for n, q in queries.items():
+            hit = _match_cache.get(_cache_key(organization_id, catalog_version, q))
+            if hit is None:
+                uncached[n] = q
+            else:
+                matches[n] = [(position[d], fit) for d, fit in hit if d in position]
+        if uncached:
+            if len(descriptions) <= MAX_DESCRIPTIONS_IN_PROMPT:
+                candidates = {n: list(range(len(descriptions))) for n in uncached}
+            else:
+                candidates = {
+                    n: [i for i, _ in index.rank(q.description, KEYWORD_PRESELECTION)]
+                    for n, q in uncached.items()
+                }
+            try:
+                fresh = _semantic_matches(uncached, descriptions, candidates)
+                for n, q in uncached.items():
+                    picked = fresh.get(n, [])
+                    matches[n] = picked
+                    _match_cache.put(
+                        _cache_key(organization_id, catalog_version, q),
+                        [(descriptions[i], fit) for i, fit in picked],
+                    )
+            except Exception:  # noqa: BLE001 — fall back to keyword matching
+                logger.exception("Semantic catalog matching failed; using keyword matching")
+                matches = None
+        if matches is not None:
             mode = "semantic"
-        except Exception:  # noqa: BLE001 — fall back to keyword matching
-            logger.exception("Semantic catalog matching failed; using keyword matching")
     if matches is None:
         matches = _keyword_matches(queries, index)
 
@@ -357,10 +469,7 @@ def suggest_articles(
         line_unit = normalize_unit(query.unit)
 
         def same_unit(desc_index: int, line_unit: str = line_unit) -> bool:
-            return any(
-                normalize_unit(a.unit) == line_unit
-                for a in by_description[descriptions[desc_index]]
-            )
+            return any(normalize_unit(a.unit) == line_unit for a in groups[desc_index])
 
         # Equivalent matches first, then those sold in the line's unit, then
         # the matcher's own order.
@@ -370,8 +479,14 @@ def suggest_articles(
         )
         offers: list[Offer] = []
         for desc_index, fit in picked:
-            group = [_offer(a, fit, query) for a in by_description[descriptions[desc_index]]]
-            group.sort(key=lambda o: (not o.meets_min_quantity, float(o.article.unit_price)))
+            group = [_offer(a, fit, query) for a in groups[desc_index]]
+            group.sort(
+                key=lambda o: (
+                    not o.unit_comparable,
+                    not o.meets_min_quantity,
+                    float(o.article.unit_price),
+                )
+            )
             offers.extend(group)
             if len(offers) >= MAX_SUGGESTIONS_PER_LINE:
                 break
@@ -388,9 +503,7 @@ def to_suggestion(offer: Offer) -> ArticleSuggestion:
         article_id=article.id,
         article_number=article.article_number,
         description=article.description,
-        supplier_id=article.supplier_id,
         supplier_name=article.supplier.name if article.supplier else None,
-        supplier_vat_id=article.supplier.vat_id if article.supplier else None,
         unit_price=float(article.unit_price),
         currency=article.currency,
         unit=article.unit,
@@ -404,7 +517,7 @@ def to_suggestion(offer: Offer) -> ArticleSuggestion:
 
 
 def catalog_snapshot(
-    lines: list[LineQuery], organization_id: uuid.UUID, db: Session
+    lines: list[LineQuery], organization_id: uuid.UUID, db: Session, release_db: bool = False
 ) -> list[list[dict] | None]:
     """Catalog alternatives per line, as JSON-ready dicts, for storing on a request.
 
@@ -412,7 +525,7 @@ def catalog_snapshot(
     so a catalog problem can never block submitting a request.
     """
     try:
-        offers_per_line, _ = suggest_articles(lines, organization_id, db)
+        offers_per_line, _ = suggest_articles(lines, organization_id, db, release_db)
     except Exception:  # noqa: BLE001
         logger.exception("Catalog check for a request failed")
         return [None for _ in lines]

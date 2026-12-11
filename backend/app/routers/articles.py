@@ -105,7 +105,9 @@ def suggest_for_lines(
         )
         for line in payload.lines
     ]
-    offers_per_line, mode = suggest_articles(queries, membership.organization_id, db)
+    offers_per_line, mode = suggest_articles(
+        queries, membership.organization_id, db, release_db=True
+    )
     return SuggestionResponse(
         matching_mode=mode,
         lines=[

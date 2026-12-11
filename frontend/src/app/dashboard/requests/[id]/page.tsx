@@ -287,7 +287,10 @@ export default function RequestDetailPage() {
                     <p className="text-sm font-semibold text-ink">{usd(line.total_price)}</p>
                   </div>
                   {line.catalog_matches && line.catalog_matches.length > 0 && (
-                    <CatalogAlternatives alternatives={line.catalog_matches} audience="approver" />
+                    <CatalogAlternatives
+                      alternatives={line.catalog_matches}
+                      audience={canApprove ? 'approver' : 'requester'}
+                    />
                   )}
                 </div>
               ))}

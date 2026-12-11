@@ -43,7 +43,14 @@ export default function NewRequestPage() {
   const [warnings, setWarnings] = useState<string[]>([]);
   const [extracting, setExtracting] = useState(false);
   const [checkingCatalog, setCheckingCatalog] = useState(false);
-  const [catalogNotice, setCatalogNotice] = useState('');
+  const [catalogError, setCatalogError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  // Derived from the current lines, so it stays right when lines are edited,
+  // removed or their suggestions hidden.
+  const catalogSummary = summarizeCatalogMatches(
+    orderLines.map((line) => (line.suggestionsDismissed ? undefined : line.suggestions))
+  );
 
   // Look up catalog articles with negotiated prices for the given lines and
   // show them as warnings. Advisory only: lines are never changed, and the
@@ -51,6 +58,7 @@ export default function NewRequestPage() {
   const checkCatalog = async (lines: OrderLine[]) => {
     if (lines.length === 0) return;
     setCheckingCatalog(true);
+    setCatalogError('');
     try {
       const result = await api.articles.suggest(
         lines.map((line) => ({
@@ -70,19 +78,9 @@ export default function NewRequestPage() {
           return { ...line, suggestions: match.suggestions, suggestionsDismissed: false };
         })
       );
-      const { lines: found, savings } = summarizeCatalogMatches(
-        result.lines.map((l) => l.suggestions)
-      );
-      setCatalogNotice(
-        found === 0
-          ? ''
-          : `${found} line${found === 1 ? ' is' : 's are'} available in your catalog at negotiated prices` +
-              (savings > 0 ? ` (up to ${usd(savings)} cheaper)` : '') +
-              '. Your approver will see this and may reject the request.'
-      );
     } catch (err) {
       console.error('Catalog lookup failed:', err);
-      setCatalogNotice('Could not check the catalog for negotiated prices.');
+      setCatalogError('Could not check the catalog for negotiated prices.');
     } finally {
       setCheckingCatalog(false);
     }
@@ -179,8 +177,9 @@ export default function NewRequestPage() {
   const updateOrderLine = (index: number, field: keyof OrderLine, value: string | number) => {
     const updated = [...orderLines];
     updated[index] = { ...updated[index], [field]: value };
-    // A different description makes the earlier catalog check stale.
-    if (field === 'positionDescription') {
+    // What, how many, at which price or in which unit changed: the earlier
+    // catalog check (incl. its savings) is stale.
+    if (field !== 'totalPrice') {
       updated[index].suggestions = undefined;
     }
     
@@ -224,6 +223,7 @@ export default function NewRequestPage() {
       return;
     }
 
+    setSubmitting(true);
     try {
       const created = await api.requests.create({
         requestorName,
@@ -256,6 +256,7 @@ export default function NewRequestPage() {
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to create request');
       window.scrollTo({ top: 0, behavior: 'smooth' });
+      setSubmitting(false);
     }
   };
 
@@ -441,9 +442,17 @@ export default function NewRequestPage() {
             </div>
           </div>
 
-          {catalogNotice && (
+          {catalogError && (
+            <Alert variant="error" className="mb-4">
+              {catalogError}
+            </Alert>
+          )}
+          {catalogSummary.lines > 0 && (
             <Alert variant="warning" className="mb-4">
-              {catalogNotice}
+              {catalogSummary.lines} line{catalogSummary.lines === 1 ? ' is' : 's are'} available
+              in your catalog at negotiated prices
+              {catalogSummary.savings > 0 ? ` (up to ${usd(catalogSummary.savings)} cheaper)` : ''}.
+              Your approver will see this and may reject the request.
             </Alert>
           )}
 
@@ -553,8 +562,8 @@ export default function NewRequestPage() {
           >
             Cancel
           </Button>
-          <Button type="submit" size="lg">
-            Create Request
+          <Button type="submit" size="lg" disabled={submitting}>
+            {submitting ? 'Checking catalog and saving…' : 'Create Request'}
           </Button>
         </div>
       </form>

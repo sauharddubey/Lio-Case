@@ -20,6 +20,10 @@ class OrderLineIn(BaseModel):
     total_price: float = Field(alias="totalPrice")
 
 
+# Upper bound on order lines per request (keeps the catalog check bounded).
+MAX_ORDER_LINES = 200
+
+
 class RequestCreate(BaseModel):
     requestor_name: str = Field(alias="requestorName")
     title: str = Field(alias="titleShortDescription")
@@ -28,7 +32,9 @@ class RequestCreate(BaseModel):
     commodity_group_id: int = Field(alias="commodityGroupId")
     total_cost: float = Field(alias="totalCost")
     department: str | None = None
-    order_lines: list[OrderLineIn] = Field(alias="orderLines", min_length=1)
+    order_lines: list[OrderLineIn] = Field(
+        alias="orderLines", min_length=1, max_length=MAX_ORDER_LINES
+    )
 
 
 class RequestUpdate(BaseModel):
@@ -39,7 +45,7 @@ class RequestUpdate(BaseModel):
     commodity_group_id: int = Field(alias="commodityGroupId")
     total_cost: float = Field(alias="totalCost")
     department: str | None = None
-    order_lines: list[OrderLineIn] = Field(alias="orderLines")
+    order_lines: list[OrderLineIn] = Field(alias="orderLines", max_length=MAX_ORDER_LINES)
 
 
 class StatusUpdate(BaseModel):
