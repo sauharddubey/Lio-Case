@@ -24,6 +24,7 @@ from app.schemas.requests import (
     RequestUpdate,
     StatusUpdate,
 )
+from app.services.catalog import LineQuery, catalog_snapshot
 
 router = APIRouter(prefix="/requests", tags=["requests"])
 
@@ -78,6 +79,43 @@ def _validate_commodity_group(db: Session, commodity_group_id: int) -> None:
         )
 
 
+def _catalog_check(
+    db: Session, organization_id: uuid.UUID, lines: list
+) -> tuple[list[list[dict] | None], str | None]:
+    """Snapshot catalog alternatives per order line, plus an activity summary.
+
+    Runs on the server at submission, so the approver always sees the check,
+    whatever the client did. Never blocks the request (see catalog_snapshot).
+    """
+    snapshot = catalog_snapshot(
+        [
+            LineQuery(
+                description=line.position_description,
+                quantity=float(line.amount),
+                unit=line.unit,
+                unit_price=float(line.unit_price),
+            )
+            for line in lines
+        ],
+        organization_id,
+        db,
+    )
+    matched = sum(1 for matches in snapshot if matches)
+    if not matched:
+        return snapshot, None
+    savings = sum(
+        max([0.0] + [m["totalSavings"] or 0.0 for m in matches])
+        for matches in snapshot
+        if matches
+    )
+    summary = (
+        f"Catalog check: {matched} line{'s' if matched != 1 else ''} available "
+        "at negotiated prices"
+        + (f" (potential savings ${savings:,.2f})" if savings > 0 else "")
+    )
+    return snapshot, summary
+
+
 def _enforce_required_fields(
     db: Session, organization_id: uuid.UUID, payload: RequestCreate | RequestUpdate
 ) -> None:
@@ -95,7 +133,7 @@ def _enforce_required_fields(
 def _log_activity(
     db: Session,
     request_id: uuid.UUID,
-    actor_id: uuid.UUID,
+    actor_id: uuid.UUID | None,
     action: str,
     summary: str,
     detail: dict | None = None,
@@ -184,6 +222,10 @@ def create_request(
     _validate_commodity_group(db, payload.commodity_group_id)
     _enforce_required_fields(db, membership.organization_id, payload)
 
+    catalog, catalog_summary = _catalog_check(
+        db, membership.organization_id, payload.order_lines
+    )
+
     # Vendor fields are already cleaned up during extraction, so we can persist
     # them directly here.
     request = ProcurementRequest(
@@ -207,12 +249,15 @@ def create_request(
             unit=line.unit,
             total_price=line.total_price,
             line_order=index + 1,
+            catalog_matches=catalog[index],
         )
         for index, line in enumerate(payload.order_lines)
     ]
     db.add(request)
     db.flush()
     _log_activity(db, request.id, membership.user_id, "created", "Request created")
+    if catalog_summary:
+        _log_activity(db, request.id, None, "catalog_check", catalog_summary)
     db.commit()
 
     request = _get_org_request(db, request.id, membership.organization_id)
@@ -231,6 +276,15 @@ def update_request(
     _enforce_required_fields(db, membership.organization_id, payload)
 
     changed = _changed_fields(request, payload)
+    catalog_summary = None
+    if "order_lines" in changed:
+        catalog, catalog_summary = _catalog_check(
+            db, membership.organization_id, payload.order_lines
+        )
+    else:
+        # Same lines: keep the snapshot taken when they were submitted.
+        previous = sorted(request.order_lines, key=lambda line: line.line_order)
+        catalog = [line.catalog_matches for line in previous]
 
     request.requestor_name = payload.requestor_name
     request.title = payload.title
@@ -249,6 +303,7 @@ def update_request(
             unit=line.unit,
             total_price=line.total_price,
             line_order=index + 1,
+            catalog_matches=catalog[index],
         )
         for index, line in enumerate(payload.order_lines)
     ]
@@ -263,6 +318,8 @@ def update_request(
             f"Updated {', '.join(labels)}",
             {"changed_fields": changed},
         )
+    if catalog_summary:
+        _log_activity(db, request.id, None, "catalog_check", catalog_summary)
     db.commit()
 
     request = _get_org_request(db, request_id, membership.organization_id)

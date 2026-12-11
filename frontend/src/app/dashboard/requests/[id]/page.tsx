@@ -7,6 +7,7 @@ import * as api from '@/lib/api';
 import { Button, Input, Alert } from '@/components/base';
 import { useCommodityGroups } from '@/lib/hooks/useCommodityGroups';
 import type { ProcurementRequestWithDetails } from '@/types/database';
+import { CatalogAlternatives, summarizeCatalogMatches } from '@/components/CatalogAlternatives';
 
 const STATUS_BADGE: Record<string, string> = {
   open: 'bg-green-100 text-green-800',
@@ -183,6 +184,7 @@ export default function RequestDetailPage() {
   }
 
   const canApprove = (role === 'buyer' || role === 'admin') && request.approval_status === 'pending';
+  const catalog = summarizeCatalogMatches((request.order_lines || []).map((l) => l.catalog_matches));
 
   return (
     <div className="max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-8 py-8">
@@ -219,6 +221,17 @@ export default function RequestDetailPage() {
 
       {error && <Alert variant="error" className="mb-6">{error}</Alert>}
       {success && <Alert variant="success" className="mb-6">{success}</Alert>}
+      {catalog.lines > 0 && (
+        <Alert variant="warning" className="mb-6">
+          {catalog.lines} order line{catalog.lines === 1 ? ' is' : 's are'} available in the catalog at
+          negotiated prices
+          {catalog.savings > 0
+            ? ` (up to ${catalog.savings.toLocaleString('en-US', { style: 'currency', currency: 'USD' })} cheaper)`
+            : ''}
+          . See the alternatives under Order Lines
+          {canApprove ? ' and reject the request if it should be ordered from the catalog.' : '.'}
+        </Alert>
+      )}
 
       {/* Status control */}
       <div className="lio-card p-4 mb-6 flex flex-wrap items-center gap-3">
@@ -263,14 +276,19 @@ export default function RequestDetailPage() {
             <h2 className="text-lg font-semibold tracking-tight text-ink mb-4">Order Lines</h2>
             <div className="space-y-2">
               {request.order_lines?.map((line, i) => (
-                <div key={line.id} className="flex justify-between items-start bg-ink-800/[0.02] rounded-lg p-3">
-                  <div>
-                    <p className="text-sm font-medium text-ink">{i + 1}. {line.position_description}</p>
-                    <p className="text-sm text-ink/55 mt-0.5">
-                      {line.amount} {line.unit} × {usd(line.unit_price)}
-                    </p>
+                <div key={line.id} className="bg-ink-800/[0.02] rounded-lg p-3">
+                  <div className="flex justify-between items-start">
+                    <div>
+                      <p className="text-sm font-medium text-ink">{i + 1}. {line.position_description}</p>
+                      <p className="text-sm text-ink/55 mt-0.5">
+                        {line.amount} {line.unit} × {usd(line.unit_price)}
+                      </p>
+                    </div>
+                    <p className="text-sm font-semibold text-ink">{usd(line.total_price)}</p>
                   </div>
-                  <p className="text-sm font-semibold text-ink">{usd(line.total_price)}</p>
+                  {line.catalog_matches && line.catalog_matches.length > 0 && (
+                    <CatalogAlternatives alternatives={line.catalog_matches} audience="approver" />
+                  )}
                 </div>
               ))}
             </div>

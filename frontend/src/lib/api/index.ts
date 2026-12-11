@@ -62,6 +62,40 @@ export interface OrderLineInput {
   totalPrice: number;
 }
 
+export interface SuggestionLineInput {
+  description: string;
+  quantity: number;
+  unit: string;
+  unitPrice: number;
+}
+
+/** A catalog article offer with the organization's negotiated price. */
+export interface ArticleSuggestion {
+  articleId: string;
+  articleNumber: string;
+  description: string;
+  supplierId: string;
+  supplierName: string | null;
+  supplierVatId: string | null;
+  unitPrice: number;
+  currency: string;
+  unit: string;
+  /** Minimum order quantity the negotiated price applies to. */
+  minQuantity: number;
+  meetsMinQuantity: boolean;
+  /** "equivalent" = same product/service; "similar" = same kind, different specs. */
+  fit: 'equivalent' | 'similar';
+  unitComparable: boolean;
+  /** Only set for equivalent articles in a comparable unit. Negative = catalog is dearer. */
+  savingsPerUnit: number | null;
+  totalSavings: number | null;
+}
+
+export interface SuggestionResponse {
+  lines: { lineIndex: number; suggestions: ArticleSuggestion[] }[];
+  matchingMode: 'semantic' | 'keyword' | 'none';
+}
+
 export interface CreateRequestInput {
   requestorName: string;
   titleShortDescription: string;
@@ -318,6 +352,11 @@ export const articles = {
 
   count(): Promise<{ count: number }> {
     return apiFetch('/articles/count');
+  },
+
+  /** Catalog articles with negotiated prices matching each request line. */
+  suggest(lines: SuggestionLineInput[]): Promise<SuggestionResponse> {
+    return apiFetch('/articles/suggestions', { body: { lines } });
   },
 };
 

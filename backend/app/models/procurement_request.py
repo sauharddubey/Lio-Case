@@ -96,6 +96,9 @@ class OrderLine(Base, CreatedAtMixin):
     unit: Mapped[str] = mapped_column(Text, nullable=False)
     total_price: Mapped[float] = mapped_column(Numeric(12, 2), nullable=False)
     line_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # Snapshot of catalog articles with negotiated prices that matched this
+    # line at submission (see migration 0007). None = not checked, [] = none.
+    catalog_matches: Mapped[list | None] = mapped_column(JSON, nullable=True)
 
     request: Mapped["ProcurementRequest"] = relationship(back_populates="order_lines")
 

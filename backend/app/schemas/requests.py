@@ -73,6 +73,8 @@ class OrderLineOut(BaseModel):
     unit: str
     total_price: float
     line_order: int
+    # Catalog alternatives found at submission (ArticleSuggestion, camelCase).
+    catalog_matches: list[dict] | None = None
     created_at: datetime
 
 

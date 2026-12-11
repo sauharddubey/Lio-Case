@@ -2,6 +2,8 @@
 // Database Type Definitions
 // ============================================================================
 
+import type { ArticleSuggestion } from '@/lib/api';
+
 export type Profile = {
   id: string;
   email: string;
@@ -74,6 +76,11 @@ export type OrderLine = {
   unit: string;
   total_price: number;
   line_order: number;
+  /**
+   * Catalog articles with negotiated prices that matched this line when the
+   * request was submitted (snapshot). null = not checked, [] = no match.
+   */
+  catalog_matches?: ArticleSuggestion[] | null;
   created_at: string;
 };
 

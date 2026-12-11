@@ -5,6 +5,8 @@ import { useRouter } from 'next/navigation';
 import * as api from '@/lib/api';
 import { useCommodityGroups } from '@/lib/hooks/useCommodityGroups';
 import { Button, Input, Alert, Loader } from '@/components/base';
+import type { ArticleSuggestion } from '@/lib/api';
+import { CatalogAlternatives, summarizeCatalogMatches } from '@/components/CatalogAlternatives';
 
 interface OrderLine {
   positionDescription: string;
@@ -12,7 +14,13 @@ interface OrderLine {
   amount: number;
   unit: string;
   totalPrice: number;
+  // UI only — not sent to the API (the server re-checks the catalog on submit).
+  suggestions?: ArticleSuggestion[];
+  suggestionsDismissed?: boolean;
 }
+
+const usd = (value: number) =>
+  value.toLocaleString('en-US', { style: 'currency', currency: 'USD' });
 
 export default function NewRequestPage() {
   const router = useRouter();
@@ -34,6 +42,51 @@ export default function NewRequestPage() {
   const [success, setSuccess] = useState('');
   const [warnings, setWarnings] = useState<string[]>([]);
   const [extracting, setExtracting] = useState(false);
+  const [checkingCatalog, setCheckingCatalog] = useState(false);
+  const [catalogNotice, setCatalogNotice] = useState('');
+
+  // Look up catalog articles with negotiated prices for the given lines and
+  // show them as warnings. Advisory only: lines are never changed, and the
+  // server re-runs the check on submit for the approver. Never blocks the form.
+  const checkCatalog = async (lines: OrderLine[]) => {
+    if (lines.length === 0) return;
+    setCheckingCatalog(true);
+    try {
+      const result = await api.articles.suggest(
+        lines.map((line) => ({
+          description: line.positionDescription,
+          quantity: line.amount,
+          unit: line.unit,
+          unitPrice: line.unitPrice,
+        }))
+      );
+      setOrderLines((current) =>
+        current.map((line, index) => {
+          const match = result.lines.find((l) => l.lineIndex === index);
+          // Ignore results for lines whose description changed meanwhile.
+          if (!match || line.positionDescription !== lines[index]?.positionDescription) {
+            return line;
+          }
+          return { ...line, suggestions: match.suggestions, suggestionsDismissed: false };
+        })
+      );
+      const { lines: found, savings } = summarizeCatalogMatches(
+        result.lines.map((l) => l.suggestions)
+      );
+      setCatalogNotice(
+        found === 0
+          ? ''
+          : `${found} line${found === 1 ? ' is' : 's are'} available in your catalog at negotiated prices` +
+              (savings > 0 ? ` (up to ${usd(savings)} cheaper)` : '') +
+              '. Your approver will see this and may reject the request.'
+      );
+    } catch (err) {
+      console.error('Catalog lookup failed:', err);
+      setCatalogNotice('Could not check the catalog for negotiated prices.');
+    } finally {
+      setCheckingCatalog(false);
+    }
+  };
 
   // Handle file upload and extraction
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -70,7 +123,8 @@ export default function NewRequestPage() {
       setVendorName(extracted.vendorName || '');
       setVatId(extracted.vatId || '');
       setDepartment(extracted.department || '');
-      setOrderLines(extracted.orderLines || []);
+      const extractedLines: OrderLine[] = extracted.orderLines || [];
+      setOrderLines(extractedLines);
       setTotalCost(extracted.totalCost || 0);
       
       // Set commodity group (now included in extraction)
@@ -95,6 +149,9 @@ export default function NewRequestPage() {
           : '✓ PDF extracted successfully! Review and submit.'
       );
       window.scrollTo({ top: 0, behavior: 'smooth' });
+
+      // Suggest catalog articles with negotiated prices for the extracted lines.
+      void checkCatalog(extractedLines);
     } catch (err) {
       console.error('Extraction error:', err);
       setError(err instanceof Error ? err.message : 'Failed to extract data from PDF');
@@ -122,6 +179,10 @@ export default function NewRequestPage() {
   const updateOrderLine = (index: number, field: keyof OrderLine, value: string | number) => {
     const updated = [...orderLines];
     updated[index] = { ...updated[index], [field]: value };
+    // A different description makes the earlier catalog check stale.
+    if (field === 'positionDescription') {
+      updated[index].suggestions = undefined;
+    }
     
     // Auto-calculate total price
     if (field === 'unitPrice' || field === 'amount') {
@@ -172,7 +233,9 @@ export default function NewRequestPage() {
         commodityGroupId: commodityGroupId,
         totalCost,
         department,
-        orderLines,
+        orderLines: orderLines.map(
+          ({ suggestions: _suggestions, suggestionsDismissed: _dismissed, ...line }) => line
+        ),
       });
 
       // Attach the original PDF (if one was uploaded) so it shows on the detail page.
@@ -362,10 +425,27 @@ export default function NewRequestPage() {
         <div className="lio-card p-6">
           <div className="flex items-center justify-between mb-4">
             <h2 className="text-xl font-semibold tracking-tight text-ink">Order Lines *</h2>
-            <Button type="button" onClick={addOrderLine} variant="outline" size="sm">
-              + Add Line
-            </Button>
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                onClick={() => checkCatalog(orderLines)}
+                variant="outline"
+                size="sm"
+                disabled={checkingCatalog || orderLines.length === 0}
+              >
+                {checkingCatalog ? 'Checking catalog…' : 'Check catalog prices'}
+              </Button>
+              <Button type="button" onClick={addOrderLine} variant="outline" size="sm">
+                + Add Line
+              </Button>
+            </div>
           </div>
+
+          {catalogNotice && (
+            <Alert variant="warning" className="mb-4">
+              {catalogNotice}
+            </Alert>
+          )}
 
           {orderLines.length === 0 ? (
             <div className="text-center py-8 text-gray-500">
@@ -436,6 +516,18 @@ export default function NewRequestPage() {
                       ${line.totalPrice.toFixed(2)}
                     </span>
                   </div>
+
+                  {!line.suggestionsDismissed && line.suggestions && (
+                    <CatalogAlternatives
+                      alternatives={line.suggestions}
+                      audience="requester"
+                      onDismiss={() =>
+                        setOrderLines((current) =>
+                          current.map((l, i) => (i === index ? { ...l, suggestionsDismissed: true } : l))
+                        )
+                      }
+                    />
+                  )}
                 </div>
               ))}
             </div>
