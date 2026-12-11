@@ -3,7 +3,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.core.deps import get_current_membership, get_current_user, require_org_admin
@@ -100,7 +100,12 @@ def update_settings(
     """Update the settings sent; everything else is kept (merge, not replace)."""
     org = db.get(Organization, membership.organization_id)
     current = OrganizationSettings.from_stored(org.settings)
-    changes = {k: v for k, v in payload.model_dump(exclude_unset=True).items() if v is not None}
+    changes = payload.model_dump(exclude_unset=True)
+    if any(value is None for value in changes.values()):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Settings can't be set to null; send a value or leave the field out",
+        )
     merged = OrganizationSettings(**{**current.model_dump(), **changes})
     org.settings = merged.model_dump()
     db.commit()
@@ -170,15 +175,15 @@ def update_all_members(
     who join later start without a limit; individual limits can be changed
     afterwards.
     """
-    members = db.scalars(
-        select(OrganizationMember).where(
-            OrganizationMember.organization_id == membership.organization_id
-        )
-    ).all()
-    for member in members:
-        member.auto_approve_limit = payload.auto_approve_limit
+    result = db.execute(
+        update(OrganizationMember)
+        .where(OrganizationMember.organization_id == membership.organization_id)
+        .values(auto_approve_limit=payload.auto_approve_limit)
+    )
     db.commit()
-    return BulkMemberUpdateOut(updated=len(members), auto_approve_limit=payload.auto_approve_limit)
+    return BulkMemberUpdateOut(
+        updated=result.rowcount, auto_approve_limit=payload.auto_approve_limit
+    )
 
 
 @router.patch("/me/members/{member_id}", response_model=MemberOut)

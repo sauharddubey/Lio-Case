@@ -50,7 +50,7 @@ export default function OrganizationPage() {
       setMembers(result.members);
       setInvites(result.invites);
       setRequiredFields(settings.required_fields);
-      applyApprovalSettings(settings);
+      setBlockCatalogMatches(settings.auto_approve_block_catalog_matches);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load organization');
     }
@@ -90,10 +90,6 @@ export default function OrganizationPage() {
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to cancel invitation');
     }
-  };
-
-  const applyApprovalSettings = (settings: api.OrganizationSettings) => {
-    setBlockCatalogMatches(settings.auto_approve_block_catalog_matches);
   };
 
   const [bulkLimit, setBulkLimit] = useState('2000');
@@ -152,14 +148,16 @@ export default function OrganizationPage() {
     }
   };
 
-  // Saves only the approval settings sent; other settings are kept server-side.
-  const saveApprovalSettings = async (changes: Partial<api.OrganizationSettings>) => {
+  // Org-wide catalog safeguard for members with an auto-approval limit.
+  const saveBlockCatalogMatches = async (enabled: boolean) => {
     setSavingSettings(true);
     setError('');
     setSuccess('');
     try {
-      const saved = await api.organizations.updateSettings(changes);
-      applyApprovalSettings(saved);
+      const saved = await api.organizations.updateSettings({
+        auto_approve_block_catalog_matches: enabled,
+      });
+      setBlockCatalogMatches(saved.auto_approve_block_catalog_matches);
       setSuccess('Settings updated');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update settings');
@@ -335,6 +333,7 @@ export default function OrganizationPage() {
                     <div className="flex flex-wrap items-center justify-end gap-4">
                       <MemberAutoApproval
                         limit={member.auto_approve_limit ?? null}
+                        disabled={applyingAll}
                         onSave={(limit) => saveMemberLimit(member.id, limit)}
                       />
                       <span
@@ -421,7 +420,7 @@ export default function OrganizationPage() {
               checked={blockCatalogMatches}
               disabled={savingSettings}
               onChange={(e) =>
-                saveApprovalSettings({ auto_approve_block_catalog_matches: e.target.checked })
+                saveBlockCatalogMatches(e.target.checked)
               }
               className="mt-0.5 h-4 w-4 accent-accent-deep"
             />

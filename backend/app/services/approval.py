@@ -41,13 +41,21 @@ def uses_agreement(vendor_name: str, unit_price: float, matches: list[dict]) -> 
     return False
 
 
-def request_total(total_cost: float | None, line_totals: list[float]) -> float:
-    """The amount checked against the limit.
+def request_total(
+    total_cost: float | None, lines: list[tuple[float, float, float]]
+) -> float:
+    """The amount checked against the limit, from (unit price, quantity, total) lines.
 
-    The higher of the submitted total and the sum of the order lines, so an
-    understated total can't sneak a request under the limit.
+    Conservative, so a request can't be talked under the limit: each line
+    counts with the higher of its stated total and unit price x quantity,
+    negative lines (discounts) don't reduce the amount, and the result is the
+    higher of that sum and the submitted total.
     """
-    return max(float(total_cost or 0), round(sum(float(t) for t in line_totals), 2))
+    lines_sum = sum(
+        max(float(total), float(unit_price) * float(quantity), 0.0)
+        for unit_price, quantity, total in lines
+    )
+    return max(float(total_cost or 0), round(lines_sum, 2))
 
 
 def evaluate(

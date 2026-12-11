@@ -40,8 +40,13 @@ def test_each_member_has_their_own_limit():
 
 
 def test_total_is_never_understated():
-    assert approval.request_total(100.0, [900.0, 1500.0]) == 2400.0
-    assert approval.request_total(2100.0, [100.0]) == 2100.0
+    # (unit price, quantity, stated line total)
+    assert approval.request_total(100.0, [(900, 1, 900), (1500, 1, 1500)]) == 2400.0
+    assert approval.request_total(2100.0, [(100, 1, 100)]) == 2100.0
+    # a line total far below unit price x quantity counts at unit price x quantity
+    assert approval.request_total(1.0, [(5000, 10, 1)]) == 50000.0
+    # negative lines (discounts) don't push a request under the limit
+    assert approval.request_total(1500.0, [(2500, 1, 2500), (-1000, 1, -1000)]) == 2500.0
 
 
 def test_catalog_safeguard_is_opt_in():
@@ -121,14 +126,23 @@ def _actions(token, rid):
 
 @pytest.fixture
 def acme():
-    """Acme tokens; member limits and settings are reset afterwards (shared test DB)."""
+    """Acme (and Walmart) tokens; every member limit and Acme's settings are
+    reset afterwards, even if the test fails (the test DB is shared)."""
     admin = _token("admin@acme.com")
+    walmart = _token("admin@walmart.com")
     settings = client.get("/organizations/me/settings", headers=_auth(admin)).json()
-    yield {"admin": admin, "buyer": _token("buyer@acme.com"),
-           "requester": _token("requester@acme.com")}
-    for email in ("admin@acme.com", "buyer@acme.com", "requester@acme.com"):
-        _set_limit(admin, email, None)
-    client.patch("/organizations/me/settings", json=settings, headers=_auth(admin))
+    try:
+        yield {"admin": admin, "buyer": _token("buyer@acme.com"),
+               "requester": _token("requester@acme.com"), "walmart": walmart}
+    finally:
+        for token in (admin, walmart):
+            client.patch("/organizations/me/members", json={"auto_approve_limit": None},
+                         headers=_auth(token))
+        client.patch("/organizations/me/settings", json=settings, headers=_auth(admin))
+
+
+def _member_count(token):
+    return len(client.get("/organizations/me/members", headers=_auth(token)).json()["members"])
 
 
 def test_off_for_everyone_by_default(acme):
@@ -143,7 +157,7 @@ def test_only_members_with_a_limit_are_auto_approved(acme):
     assert _set_limit(acme["admin"], "requester@acme.com", 2000).json()["auto_approve_limit"] == 2000
 
     senior = client.post("/requests", json=_payload(150), headers=_auth(acme["requester"])).json()
-    assert senior["approval_status"] == "approved"
+    assert senior["approval_status"] == "approved" and senior["auto_approved"] is True
     assert senior["approved_by"] is None and senior["approved_at"]
     assert "limit of $2,000.00" in _actions(acme["requester"], senior["id"])["auto_approved"]
 
@@ -174,7 +188,8 @@ def test_only_admins_set_limits_within_their_own_org(acme):
 def test_apply_to_all_members(acme):
     r = client.patch("/organizations/me/members", json={"auto_approve_limit": 1000},
                      headers=_auth(acme["admin"]))
-    assert r.status_code == 200 and r.json() == {"updated": 3, "auto_approve_limit": 1000.0}
+    assert r.status_code == 200
+    assert r.json() == {"updated": _member_count(acme["admin"]), "auto_approve_limit": 1000.0}
     members = client.get("/organizations/me/members", headers=_auth(acme["admin"])).json()
     assert {m["auto_approve_limit"] for m in members["members"]} == {1000.0}
     for who in ("buyer", "requester"):
@@ -190,7 +205,7 @@ def test_apply_to_all_members(acme):
     # ...and everyone can be switched off at once
     r = client.patch("/organizations/me/members", json={"auto_approve_limit": None},
                      headers=_auth(acme["admin"]))
-    assert r.json()["updated"] == 3
+    assert r.json()["updated"] == _member_count(acme["admin"])
     members = client.get("/organizations/me/members", headers=_auth(acme["admin"])).json()
     assert all(m["auto_approve_limit"] is None for m in members["members"])
 
@@ -199,14 +214,13 @@ def test_apply_to_all_is_admin_only_and_scoped_to_the_org(acme):
     r = client.patch("/organizations/me/members", json={"auto_approve_limit": 1000},
                      headers=_auth(acme["buyer"]))
     assert r.status_code == 403
-    # Walmart's admin applying to "all" only touches Walmart
-    walmart = _token("admin@walmart.com")
-    assert client.patch("/organizations/me/members", json={"auto_approve_limit": 1000},
-                        headers=_auth(walmart)).json()["updated"] == 1
+    # Walmart's admin applying to "all" only touches Walmart (reset by the fixture)
+    walmart = acme["walmart"]
+    r = client.patch("/organizations/me/members", json={"auto_approve_limit": 1000},
+                     headers=_auth(walmart))
+    assert r.json()["updated"] == _member_count(walmart)
     members = client.get("/organizations/me/members", headers=_auth(acme["admin"])).json()
     assert all(m["auto_approve_limit"] is None for m in members["members"])
-    client.patch("/organizations/me/members", json={"auto_approve_limit": None},
-                 headers=_auth(walmart))
 
 
 def test_turning_a_limit_off(acme):
@@ -223,13 +237,50 @@ def test_edits_recheck_against_the_creators_limit(acme):
     # the admin (no limit) edits it upwards -> back to pending
     r = client.put(f"/requests/{rid}", json=_payload(5000, title_key="title"),
                    headers=_auth(acme["admin"]))
-    assert r.json()["approval_status"] == "pending"
+    assert r.json()["approval_status"] == "pending" and r.json()["auto_approved"] is False
     assert "Back to pending" in _actions(acme["admin"], rid)["auto_approval_revoked"]
 
-    # ...and down again: the CREATOR's limit applies, not the editor's
+    # someone else bringing it back under the limit can't use the requester's authority
     r = client.put(f"/requests/{rid}", json=_payload(800, title_key="title"),
                    headers=_auth(acme["admin"]))
-    assert r.json()["approval_status"] == "approved"
+    assert r.json()["approval_status"] == "pending"
+    assert "someone other than the requester" in _actions(
+        acme["admin"], rid)["auto_approval_skipped"]
+
+    # ...the requester's own edit can
+    r = client.put(f"/requests/{rid}", json=_payload(700, title_key="title"),
+                   headers=_auth(acme["requester"]))
+    assert r.json()["approval_status"] == "approved" and r.json()["auto_approved"] is True
+
+
+def test_revocation_is_logged_when_the_limit_was_removed(acme):
+    _set_limit(acme["admin"], "requester@acme.com", 2000)
+    rid = client.post("/requests", json=_payload(500), headers=_auth(acme["requester"])).json()["id"]
+    _set_limit(acme["admin"], "requester@acme.com", None)
+    r = client.put(f"/requests/{rid}", json=_payload(600, title_key="title"),
+                   headers=_auth(acme["requester"]))
+    assert r.json()["approval_status"] == "pending"
+    assert "no longer has an auto-approval limit" in _actions(
+        acme["requester"], rid)["auto_approval_revoked"]
+
+
+def test_understated_line_totals_are_not_auto_approved(acme):
+    _set_limit(acme["admin"], "requester@acme.com", 2000)
+    payload = _payload(1)
+    payload["orderLines"][0].update(unitPrice=5000, amount=10, totalPrice=1)
+    r = client.post("/requests", json=payload, headers=_auth(acme["requester"]))
+    assert r.json()["approval_status"] == "pending"
+    assert "$50,000.00" in _actions(acme["requester"], r.json()["id"])["auto_approval_skipped"]
+
+
+def test_rejected_requests_are_left_alone_on_edit(acme):
+    rid = client.post("/requests", json=_payload(3000), headers=_auth(acme["requester"])).json()["id"]
+    client.patch(f"/requests/{rid}/approval", json={"decision": "rejected"},
+                 headers=_auth(acme["buyer"]))
+    _set_limit(acme["admin"], "requester@acme.com", 2000)
+    r = client.put(f"/requests/{rid}", json=_payload(100, title_key="title"),
+                   headers=_auth(acme["requester"]))
+    assert r.json()["approval_status"] == "rejected"
 
 
 def test_manual_approval_is_not_touched_by_edits(acme):
@@ -239,8 +290,8 @@ def test_manual_approval_is_not_touched_by_edits(acme):
     _set_limit(acme["admin"], "requester@acme.com", 2000)
     r = client.put(f"/requests/{rid}", json=_payload(6000, title_key="title"),
                    headers=_auth(acme["requester"]))
-    assert r.json()["approval_status"] == "approved"
-    assert r.json()["approved_by"] is not None
+    assert r.json()["approval_status"] == "approved"  # a person approved it
+    assert r.json()["approved_by"] is not None and r.json()["auto_approved"] is False
 
 
 def test_settings_update_merges_instead_of_replacing(acme):
@@ -251,6 +302,10 @@ def test_settings_update_merges_instead_of_replacing(acme):
                         headers=_auth(acme["admin"])).json()
     assert body["auto_approve_block_catalog_matches"] is True  # ...and keeps the rest
     assert body["required_fields"] == ["department"]
+    # explicit nulls are rejected rather than silently ignored
+    r = client.patch("/organizations/me/settings", json={"required_fields": None},
+                     headers=_auth(acme["admin"]))
+    assert r.status_code == 422
 
 
 def test_legacy_settings_keys_dont_break_the_api(acme):

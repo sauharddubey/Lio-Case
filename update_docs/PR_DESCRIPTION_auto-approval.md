@@ -19,11 +19,11 @@
 2. **Org-wide safeguard (opt-in):** **Organization → Settings → Approvals → "No auto-approval when a negotiated price isn't used"**. It applies to everyone with a limit: a request still goes to a buyer if a line has an *equivalent* catalog match whose agreement isn't used, or if the catalog check couldn't run.
 3. **The rule** lives in `services/approval.py` as a pure function, applied in `POST /requests` with the creator's limit.
    - An agreement counts as used when the vendor is the catalog supplier and the price is at or below the negotiated price.
-   - Auto-approved requests keep `approved_by = NULL` and show "Auto-approved".
-   - Every decision is written to the activity log.
-4. **Edits are re-checked against the creator's limit,** whoever edits: an auto-approved request that no longer qualifies goes back to pending, and a pending one under the limit is approved. Manual approvals are untouched.
-5. **The total can't be understated:** the limit is checked against the higher of the stated total and the sum of the lines.
-6. **Settings updates merge.** `PATCH /organizations/me/settings` used to replace the whole object, so the existing "required fields" toggle would have reset other settings. Stored settings with unknown (older) keys still load.
+   - Auto-approvals are marked explicitly (`procurement_requests.auto_approved`, migration 0008) and shown as "Auto-approved"; `approved_by` stays empty.
+   - Every decision, on create and on edit, is written to the activity log.
+4. **Edits are re-checked against the creator's limit** when lines, total or vendor change: an auto-approved request that no longer qualifies goes back to pending (always with a reason, e.g. "the requester no longer has an auto-approval limit"), and a pending one that now qualifies is approved, **but only when the creator edits it**. Manual approvals and rejections are untouched.
+5. **The total can't be talked under the limit:** each line counts with the higher of its stated total and unit price × quantity, negative lines don't reduce it, and the higher of that and the stated total is used.
+6. **Settings updates merge.** `PATCH /organizations/me/settings` used to replace the whole object, so the existing "required fields" toggle would have reset other settings. Explicit nulls are rejected; stored settings with unknown (older) keys still load.
 
 Diagram and rules are in [`update_docs/auto-approval.md`](update_docs/auto-approval.md).
 
@@ -41,11 +41,11 @@ Acme's limits and settings were reset to off afterwards.
 
 ## Testing
 
-- `backend/tests/test_auto_approval.py`: 25 tests covering:
-  - the rule: no limit means silent pending, the strict limit, per-member limits, an understated total;
+- `backend/tests/test_auto_approval.py`: 28 tests covering:
+  - the rule: no limit means silent pending, the strict limit, per-member limits, understated and negative line totals;
   - the safeguard: opt-in, ignores similar items, accepts lines that use the agreement, fail-safe when the catalog check fails;
-  - the API: off by default, only members with a limit, apply to all and off for all (scoped to the caller's org), admin-only and same-org, turning a limit off, edits use the creator's limit, manual approvals untouched, settings merge, legacy settings keys, and the safeguard end to end with Acme's catalog.
-- The full suite passes (107 tests). One existing assertion was updated for the new setting default.
+  - the API: off by default, only members with a limit, apply to all and off for all (scoped to the caller's org), admin-only and same-org, turning a limit off, edits (creator-only re-approval, logged revoke after a removed limit, rejected requests untouched), manual approvals untouched, settings merge and nulls, legacy settings keys, and the safeguard end to end with Acme's catalog.
+- The full suite passes (128 tests). One existing assertion was updated for the new setting default.
 - Frontend: `next build` (lint and type check) passes. Browser flow as above.
 
 ## Trade-offs
@@ -53,6 +53,7 @@ Acme's limits and settings were reset to off afterwards.
 - **The safeguard is org-wide, not per member,** to keep one company policy on negotiated prices. Easy to move per member if needed.
 - **Supplier recognition is by name.** A slightly different spelling goes to a buyer, which errs on the safe side.
 - **Requests approved by a person can still be edited without re-approval.** That's existing behaviour and is left as is.
+- **Admins can give themselves a limit.** That's left to the organization's policy.
 
 ## With more time
 

@@ -113,6 +113,7 @@ class RequestOut(BaseModel):
     approval_status: ApprovalStatus
     approved_by: uuid.UUID | None
     approved_at: datetime | None
+    auto_approved: bool = False
     total_cost: float | None
     created_at: datetime
     updated_at: datetime

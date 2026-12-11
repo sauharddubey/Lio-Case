@@ -163,20 +163,31 @@ def _member_limit(
 def _auto_approval(
     db: Session,
     organization_id: uuid.UUID,
-    creator_id: uuid.UUID | None,
+    creator_limit: float | None,
     total_cost: float,
     vendor_name: str,
-    lines: list,
+    lines: list[OrderLineIn],
     catalog: list[list[dict] | None],
 ) -> approval.AutoApprovalDecision:
     """Apply the creator's auto-approval limit (and the org's catalog policy)."""
+    if creator_limit is None:  # most members: no further queries needed
+        return approval.evaluate(None, False, 0, vendor_name, [])
     return approval.evaluate(
-        _member_limit(db, organization_id, creator_id),
+        creator_limit,
         _org_settings(db, organization_id).auto_approve_block_catalog_matches,
-        approval.request_total(total_cost, [line.total_price for line in lines]),
+        approval.request_total(
+            total_cost, [(line.unit_price, line.amount, line.total_price) for line in lines]
+        ),
         vendor_name,
         [(float(line.unit_price), catalog[i]) for i, line in enumerate(lines)],
     )
+
+
+def _set_auto_approved(request: ProcurementRequest, approved: bool) -> None:
+    request.approval_status = "approved" if approved else "pending"
+    request.approved_at = datetime.now(timezone.utc) if approved else None
+    request.approved_by = None
+    request.auto_approved = approved
 
 
 def _log_activity(
@@ -307,16 +318,16 @@ def create_request(
     decision = _auto_approval(
         db,
         membership.organization_id,
-        membership.user_id,
+        # the creator is the caller: their limit is already loaded
+        float(membership.auto_approve_limit) if membership.auto_approve_limit else None,
         payload.total_cost,
         payload.vendor_name,
         payload.order_lines,
         catalog,
     )
     if decision.approve:
-        # Approved by the organization's rule, not a person: approved_by stays NULL.
-        request.approval_status = "approved"
-        request.approved_at = datetime.now(timezone.utc)
+        # Approved by the requester's limit, not a person.
+        _set_auto_approved(request, True)
 
     db.add(request)
     db.flush()
@@ -376,29 +387,42 @@ def update_request(
         for index, line in enumerate(payload.order_lines)
     ]
 
-    auto_decision = None
-    auto_approved = request.approval_status == "approved" and request.approved_by is None
-    if (request.approval_status == "pending" or auto_approved) and {
+    # Re-check pending and auto-approved requests when what is bought, its
+    # amount or its vendor changes. The creator's limit applies, whoever edits;
+    # manual approvals and rejections are left alone.
+    approval_log: tuple[str, str] | None = None
+    was_auto = request.approval_status == "approved" and request.auto_approved
+    if (request.approval_status == "pending" or was_auto) and {
         "order_lines", "total_cost", "vendor_name"
     } & set(changed):
-        # The creator's limit applies, whoever edits the request.
-        auto_decision = _auto_approval(
+        creator = request.created_by or request.user_id
+        decision = _auto_approval(
             db,
             membership.organization_id,
-            request.created_by or request.user_id,
+            _member_limit(db, membership.organization_id, creator),
             payload.total_cost,
             payload.vendor_name,
             payload.order_lines,
             catalog,
         )
-        if auto_approved and not auto_decision.approve:
+        if was_auto and not decision.approve:
             # An auto-approval only holds while the request still qualifies;
             # e.g. raising a $1,500 request to $5,000 needs a buyer again.
-            request.approval_status = "pending"
-            request.approved_at = None
-        elif request.approval_status == "pending" and auto_decision.approve:
-            request.approval_status = "approved"
-            request.approved_at = datetime.now(timezone.utc)
+            _set_auto_approved(request, False)
+            reason = decision.reason or "the requester no longer has an auto-approval limit"
+            approval_log = ("auto_approval_revoked", f"Back to pending approval. {reason}")
+        elif not was_auto and decision.approve:
+            if membership.user_id == creator:
+                _set_auto_approved(request, True)
+                approval_log = ("auto_approved", decision.reason)
+            else:
+                # Only the requester's own edits use their authority.
+                approval_log = (
+                    "auto_approval_skipped",
+                    "Needs approval: edited by someone other than the requester",
+                )
+        elif not was_auto and decision.reason:
+            approval_log = ("auto_approval_skipped", decision.reason)
 
     if changed:
         labels = [_FIELD_LABELS.get(f, f) for f in changed]
@@ -412,14 +436,8 @@ def update_request(
         )
     if catalog_summary:
         _log_activity(db, request.id, None, "catalog_check", catalog_summary)
-    if auto_decision and auto_decision.reason:
-        if auto_approved and not auto_decision.approve:
-            _log_activity(
-                db, request.id, None, "auto_approval_revoked",
-                f"Back to pending approval. {auto_decision.reason}",
-            )
-        elif auto_decision.approve and not auto_approved:
-            _log_activity(db, request.id, None, "auto_approved", auto_decision.reason)
+    if approval_log:
+        _log_activity(db, request.id, None, *approval_log)
     db.commit()
 
     request = _get_org_request(db, request_id, membership.organization_id)
