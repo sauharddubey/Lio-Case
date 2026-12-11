@@ -11,6 +11,16 @@ Hand-off for Acme Corp's requests from the case study brief.
 
 **Prioritisation within the timebox:** extraction first (everything else depends on its output), then negotiated prices, then the bonus, which builds on both. Point 3 was investigated, but its requirements turned out to be ambiguous, so I'm asking rather than guessing (see below).
 
+**Open questions sent, no answer yet:** early on I emailed the case-study contact. The provided OpenAI key didn't work, so I asked for a working one and listed clarifying questions on all three requests. I hadn't received a reply by the end of the timebox, so I proceeded as follows:
+
+| Question I asked | What I did without an answer |
+|---|---|
+| 1. May we switch to a stronger model, and what cost/speed/accuracy trade-off is acceptable? | Kept `gpt-4o-mini` and made extraction reliable through better PDF reading, code-enforced rules and checks. Page images are used only when needed (see "Trade-offs"). |
+| 2. Should off-catalog purchases be blocked or allowed? If allowed, change the line or ask for a new request, given that the quote's tax lines would become wrong? | The flexible option: flag catalog alternatives to the requester and the approver, and never rewrite the quote. |
+| 3. What structure should the booking rules have (an uploaded cost-centre list, or just the three groups), and what is a "small" subscription? | Not implemented: any version would have been a guess (see "Point 3"). |
+
+Because the provided key didn't work, development and the live tests used my own key through an OpenAI-compatible endpoint, with a local-only override that is not part of this PR. The app itself only needs `OPENAI_API_KEY` in `.env`.
+
 **How to review:** the commits go in order: extraction → catalog alternatives → auto-approval. Each feature is followed by a commit addressing an internal review round. The design docs, with diagrams, are `update_docs/pdf-extraction.md`, `update_docs/catalog-suggestions.md` and `update_docs/auto-approval.md`. There are two migrations (0007, 0008); `docker compose up --build` applies them and installs the two new Python dependencies (`pypdfium2`, `pillow`).
 
 ---
@@ -95,8 +105,8 @@ Admins set **"Auto-approve under $X"** per member (Organization → Members), or
 
 ## Point 3: commodity booking rules (not done)
 
-I investigated this and stopped, because the brief can't be implemented without guessing. My questions for Acme's admin:
-1. **The target groups don't exist.** "IT Hardware" and "Office Supplies" aren't in the commodity list; the closest is "Information Technology – Hardware". Should we map to existing groups or add new ones?
+I investigated this and stopped, because the brief can't be implemented without guessing. I emailed these questions to the case-study contact and had no reply by the end of the timebox:
+1. **The target groups don't exist.** "IT Hardware" and "Office Supplies" aren't in the commodity list; the closest is "Information Technology – Hardware". Should we map to existing groups or add new ones? More broadly, should admins upload a full list of cost centres and the items booked to them (and in what format), or are these three rules the whole scope?
 2. **"Small" isn't defined.** What counts as a "small" software subscription: an amount per line, per year, or per month?
 3. **How strict is "non-negotiable"?** Should the app always apply the rule, even if someone picks another group by hand, or pre-select the group and let people change it?
 
