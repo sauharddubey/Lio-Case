@@ -5,7 +5,14 @@ from sqlalchemy.orm import Session, joinedload
 from app.core.deps import get_current_membership
 from app.db.session import get_db
 from app.models import Article, OrganizationMember
-from app.schemas.articles import ArticleOut, ArticlePage
+from app.schemas.articles import (
+    ArticleOut,
+    ArticlePage,
+    LineSuggestions,
+    SuggestionRequest,
+    SuggestionResponse,
+)
+from app.services.catalog import LineQuery, suggest_articles, to_suggestion
 
 router = APIRouter(prefix="/articles", tags=["articles"])
 
@@ -74,3 +81,40 @@ def count_articles(
         or 0
     )
     return {"count": total}
+
+
+@router.post("/suggestions", response_model=SuggestionResponse)
+def suggest_for_lines(
+    payload: SuggestionRequest,
+    membership: OrganizationMember = Depends(get_current_membership),
+    db: Session = Depends(get_db),
+) -> SuggestionResponse:
+    """Suggest catalog articles with negotiated prices for request order lines.
+
+    Only the caller's organization's catalog is searched. Shipping, tax and
+    fee lines are skipped. Per line, up to three supplier offers are returned:
+    best-matching article first, offers meeting the minimum order quantity
+    first, then cheapest first.
+    """
+    queries = [
+        LineQuery(
+            description=line.description,
+            quantity=line.quantity,
+            unit=line.unit,
+            unit_price=line.unit_price,
+        )
+        for line in payload.lines
+    ]
+    offers_per_line, mode = suggest_articles(
+        queries, membership.organization_id, db, release_db=True
+    )
+    return SuggestionResponse(
+        matching_mode=mode,
+        lines=[
+            LineSuggestions(
+                line_index=index,
+                suggestions=[to_suggestion(o) for o in offers],
+            )
+            for index, offers in enumerate(offers_per_line)
+        ],
+    )

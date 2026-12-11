@@ -1,3 +1,5 @@
+import logging
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -11,6 +13,11 @@ from app.routers import (
     pdf,
     requests,
     suppliers,
+)
+
+# Without this, application INFO logs (e.g. extraction escalations) are dropped.
+logging.basicConfig(
+    level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
 )
 
 
@@ -29,8 +36,10 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
+    # async: answered on the event loop, never queued behind slow model calls
+    # in the thread pool.
     @app.get("/health", tags=["health"])
-    def health() -> dict[str, str]:
+    async def health() -> dict[str, str]:
         return {"status": "ok"}
 
     app.include_router(auth.router)

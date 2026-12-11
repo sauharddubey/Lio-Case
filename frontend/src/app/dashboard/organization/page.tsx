@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import * as api from '@/lib/api';
+import { MemberAutoApproval } from './MemberAutoApproval';
 import { Button, Input, Alert } from '@/components/base';
 import type { OrganizationMemberWithProfile, OrganizationInvite } from '@/types/database';
 
@@ -26,6 +27,7 @@ export default function OrganizationPage() {
   const [organizationName, setOrganizationName] = useState<string>('');
   const [role, setRole] = useState<api.MemberRole | null>(null);
   const [requiredFields, setRequiredFields] = useState<api.ConfigurableRequiredField[]>([]);
+  const [blockCatalogMatches, setBlockCatalogMatches] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
 
   useEffect(() => {
@@ -48,6 +50,7 @@ export default function OrganizationPage() {
       setMembers(result.members);
       setInvites(result.invites);
       setRequiredFields(settings.required_fields);
+      setBlockCatalogMatches(settings.auto_approve_block_catalog_matches);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load organization');
     }
@@ -87,6 +90,80 @@ export default function OrganizationPage() {
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to cancel invitation');
     }
+  };
+
+  const [bulkLimit, setBulkLimit] = useState('2000');
+  const [applyingAll, setApplyingAll] = useState(false);
+
+  // Same limit for every current member (null = off for everyone).
+  const applyLimitToAll = async (limit: number | null) => {
+    if (limit !== null && (!Number.isFinite(limit) || limit <= 0)) {
+      setError('The auto-approval limit must be a positive amount.');
+      return;
+    }
+    const question =
+      limit === null
+        ? `Turn auto-approval off for all ${members.length} members?`
+        : `Auto-approve requests under $${limit.toLocaleString('en-US')} for all ${members.length} members? ` +
+          'This replaces their individual limits.';
+    if (!window.confirm(question)) return;
+
+    setApplyingAll(true);
+    setError('');
+    setSuccess('');
+    try {
+      const result = await api.organizations.updateAllMembers({ auto_approve_limit: limit });
+      setMembers((current) =>
+        current.map((m) => ({ ...m, auto_approve_limit: result.auto_approve_limit }))
+      );
+      setSuccess(
+        limit === null
+          ? `Auto-approval turned off for all ${result.updated} members`
+          : `Requests under $${limit.toLocaleString('en-US')} are now auto-approved for all ${result.updated} members`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update members');
+    }
+    setApplyingAll(false);
+  };
+
+  // Per member: who may auto-approve their own requests, and below what total.
+  const saveMemberLimit = async (memberId: string, limit: number | null) => {
+    setError('');
+    setSuccess('');
+    try {
+      const updated = await api.organizations.updateMember(memberId, { auto_approve_limit: limit });
+      setMembers((current) =>
+        current.map((m) =>
+          m.id === memberId ? { ...m, auto_approve_limit: updated.auto_approve_limit } : m
+        )
+      );
+      setSuccess(
+        limit === null
+          ? 'Auto-approval turned off for this member'
+          : `Requests by this member under $${limit.toLocaleString('en-US')} are now auto-approved`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update member');
+    }
+  };
+
+  // Org-wide catalog safeguard for members with an auto-approval limit.
+  const saveBlockCatalogMatches = async (enabled: boolean) => {
+    setSavingSettings(true);
+    setError('');
+    setSuccess('');
+    try {
+      const saved = await api.organizations.updateSettings({
+        auto_approve_block_catalog_matches: enabled,
+      });
+      setBlockCatalogMatches(saved.auto_approve_block_catalog_matches);
+      setSuccess('Settings updated');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update settings');
+      await loadOrganization(); // revert to server state
+    }
+    setSavingSettings(false);
   };
 
   const REQUIRABLE_FIELDS: { key: api.ConfigurableRequiredField; label: string }[] = [
@@ -204,10 +281,42 @@ export default function OrganizationPage() {
 
           {/* Current Members */}
           <div className="lio-card overflow-hidden mb-6">
-            <div className="p-6 border-b border-line">
+            <div className="p-6 border-b border-line flex flex-wrap items-center justify-between gap-4">
               <h2 className="text-xl font-semibold tracking-tight text-ink">
                 Members ({members.length})
               </h2>
+              {members.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2 text-sm text-ink">
+                  <label htmlFor="bulk-auto-approve-limit">Auto-approve under $</label>
+                  <input
+                    id="bulk-auto-approve-limit"
+                    type="number"
+                    min="1"
+                    step="1"
+                    value={bulkLimit}
+                    disabled={applyingAll}
+                    onChange={(e) => setBulkLimit(e.target.value)}
+                    className="w-24 rounded-lg border border-gray-300 px-2 py-1 text-sm text-gray-900"
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => applyLimitToAll(Number(bulkLimit))}
+                    disabled={applyingAll}
+                  >
+                    Apply to all
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => applyLimitToAll(null)}
+                    disabled={applyingAll}
+                  >
+                    Turn off for all
+                  </Button>
+                </div>
+              )}
             </div>
             <div className="divide-y divide-line">
               {members.length === 0 ? (
@@ -221,13 +330,20 @@ export default function OrganizationPage() {
                       </p>
                       <p className="text-sm text-ink/50">{member.profiles?.email}</p>
                     </div>
-                    <span
-                      className={`inline-flex px-3 py-1 text-xs font-semibold rounded-full ${
-                        ROLE_BADGES[member.role] || ROLE_BADGES.requester
-                      }`}
-                    >
-                      {member.role}
-                    </span>
+                    <div className="flex flex-wrap items-center justify-end gap-4">
+                      <MemberAutoApproval
+                        limit={member.auto_approve_limit ?? null}
+                        disabled={applyingAll}
+                        onSave={(limit) => saveMemberLimit(member.id, limit)}
+                      />
+                      <span
+                        className={`inline-flex px-3 py-1 text-xs font-semibold rounded-full ${
+                          ROLE_BADGES[member.role] || ROLE_BADGES.requester
+                        }`}
+                      >
+                        {member.role}
+                      </span>
+                    </div>
                   </div>
                 ))
               )}
@@ -292,6 +408,31 @@ export default function OrganizationPage() {
               );
             })}
           </div>
+
+          <h2 className="mt-8 text-xl font-semibold tracking-tight text-ink">Approvals</h2>
+          <p className="text-sm text-ink/55 mt-1 mb-4">
+            By default every request needs a buyer&apos;s approval. Who may auto-approve their own
+            requests, and up to what total, is set per member under Members.
+          </p>
+          <label className="flex items-start gap-3 rounded-xl border border-line px-4 py-3 cursor-pointer hover:bg-ink-800/[0.02]">
+            <input
+              type="checkbox"
+              checked={blockCatalogMatches}
+              disabled={savingSettings}
+              onChange={(e) =>
+                saveBlockCatalogMatches(e.target.checked)
+              }
+              className="mt-0.5 h-4 w-4 accent-accent-deep"
+            />
+            <span className="text-sm text-ink">
+              No auto-approval when a negotiated price isn&apos;t used
+              <span className="block text-ink/55">
+                Applies to all members with auto-approval: a request still needs a buyer if an
+                order line is available in your catalog at a negotiated price but the request
+                doesn&apos;t use it.
+              </span>
+            </span>
+          </label>
         </div>
       )}
     </div>

@@ -22,6 +22,28 @@ class OrganizationSettings(BaseModel):
 
     required_fields: list[ConfigurableRequiredField] = Field(default_factory=list)
 
+    # Who may auto-approve, and up to what, is set per member
+    # (OrganizationMember.auto_approve_limit). This org-wide policy applies on
+    # top (opt-in): never auto-approve a request with an order line that is
+    # available in the catalog at a negotiated price (equivalent match) but not
+    # used, or whose catalog check could not run.
+    auto_approve_block_catalog_matches: bool = False
+
+    @classmethod
+    def from_stored(cls, raw: dict | None) -> "OrganizationSettings":
+        """Load stored settings, ignoring keys this version no longer knows."""
+        known = {k: v for k, v in (raw or {}).items() if k in cls.model_fields}
+        return cls(**known)
+
+
+class OrganizationSettingsUpdate(BaseModel):
+    """Partial settings update: only the fields sent are changed."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    required_fields: list[ConfigurableRequiredField] | None = None
+    auto_approve_block_catalog_matches: bool | None = None
+
 
 class OrganizationCreate(BaseModel):
     name: str
@@ -58,9 +80,26 @@ class MemberOut(BaseModel):
     organization_id: uuid.UUID
     user_id: uuid.UUID
     role: MemberRole
+    # Requests by this member are auto-approved below this total; None = never.
+    auto_approve_limit: float | None = None
     created_at: datetime
     # Named to match the Supabase join key the frontend already renders.
     profiles: MemberProfileOut | None = None
+
+
+class MemberUpdate(BaseModel):
+    """Admin change to a member. ``auto_approve_limit: null`` turns it off."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    auto_approve_limit: float | None = Field(gt=0, le=1_000_000)
+
+
+class BulkMemberUpdateOut(BaseModel):
+    """Result of applying one auto-approval limit to all members."""
+
+    updated: int
+    auto_approve_limit: float | None
 
 
 class InviteOut(BaseModel):

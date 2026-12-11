@@ -33,7 +33,14 @@ Development happens in the **Acme Corp** organization, which has one of each rol
 | `buyer@acme.com` | buyer | approve requests |
 | `requester@acme.com` | requester | create & track requests |
 
-Every request needs approval by a buyer or admin (see the **Approvals** tab).
+Every request needs approval by a buyer or admin (see the **Approvals** tab),
+unless an admin gives a member an auto-approval limit (**Organization → Members**):
+that member's requests below the limit are approved automatically.
+
+When a request line matches an article in the organization's catalog, the
+requester and the approver see the negotiated catalog price next to it. See
+[`update_docs/`](update_docs/) for how extraction, catalog alternatives and
+auto-approval work.
 
 Other tenants exist to show the multi-tenant setup — **Walmart, Schaeffler,
 Siemens, BMW** — each with an admin at `admin@<company>.com` (same password).
@@ -43,7 +50,9 @@ On startup the backend applies schema migrations and seeds the database (demo
 accounts, organizations, commodity groups, suppliers) — both steps are
 idempotent, so restarts never duplicate or overwrite anything (your data lives
 in the `postgres_data` volume; `docker compose down -v` resets it). The OpenAI
-key is only needed for PDF extraction — everything else works without it.
+key is only needed for PDF extraction and for meaning-based catalog matching
+(without it, catalog matching falls back to keywords) — everything else works
+without it.
 
 ## Local development
 
@@ -53,7 +62,7 @@ docker compose up db        # Postgres only
 # backend  → http://localhost:7200
 cd backend
 python3.11 -m venv .venv && source .venv/bin/activate
-pip install -e .
+pip install -e '.[dev]'     # app + test/lint tools
 alembic upgrade head        # schema
 python -m app.seed          # reference data (idempotent)
 uvicorn app.main:app --reload --port 7200
@@ -67,9 +76,17 @@ npm run dev
 ## Tests
 
 ```bash
-cd backend && python -m pytest      # API tests (in-memory SQLite)
+cd backend && pip install -e '.[dev]' && python -m pytest   # API + unit tests (in-memory SQLite, model stubbed)
 cd frontend && npx tsc --noEmit && npm run build
 ```
+
+Or inside the running backend container:
+
+```bash
+docker compose exec backend sh -c "pip install -q pytest httpx && python -m pytest -q"
+```
+
+The tests need no OpenAI key: model calls are stubbed.
 
 ## Layout
 

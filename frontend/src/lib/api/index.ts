@@ -47,6 +47,11 @@ export type ConfigurableRequiredField = 'vat_id' | 'department';
 
 export interface OrganizationSettings {
   required_fields: ConfigurableRequiredField[];
+  /**
+   * Opt-in, org-wide: members with an auto-approval limit still need a buyer
+   * when a line has an unused negotiated catalog price.
+   */
+  auto_approve_block_catalog_matches: boolean;
 }
 
 export interface MembersResponse {
@@ -60,6 +65,38 @@ export interface OrderLineInput {
   amount: number;
   unit: string;
   totalPrice: number;
+}
+
+export interface SuggestionLineInput {
+  description: string;
+  quantity: number;
+  unit: string;
+  unitPrice: number;
+}
+
+/** A catalog article offer with the organization's negotiated price. */
+export interface ArticleSuggestion {
+  articleId: string;
+  articleNumber: string;
+  description: string;
+  supplierName: string | null;
+  unitPrice: number;
+  currency: string;
+  unit: string;
+  /** Minimum order quantity the negotiated price applies to. */
+  minQuantity: number;
+  meetsMinQuantity: boolean;
+  /** "equivalent" = same product/service; "similar" = same kind, different specs. */
+  fit: 'equivalent' | 'similar';
+  unitComparable: boolean;
+  /** Only set for equivalent articles in a comparable unit. Negative = catalog is dearer. */
+  savingsPerUnit: number | null;
+  totalSavings: number | null;
+}
+
+export interface SuggestionResponse {
+  lines: { lineIndex: number; suggestions: ArticleSuggestion[] }[];
+  matchingMode: 'semantic' | 'keyword' | 'none';
 }
 
 export interface CreateRequestInput {
@@ -100,6 +137,10 @@ export interface ExtractionResponse {
   data?: ExtractedVendorData;
   error?: string;
   missingFields?: string[];
+  /** Plausibility checks the requester should review (e.g. totals that don't add up). */
+  warnings?: string[];
+  /** Which extraction step produced the result. */
+  extractionMode?: 'text' | 'text_and_images';
 }
 
 export interface Supplier {
@@ -244,6 +285,21 @@ export const organizations = {
     return apiFetch('/organizations/me/members');
   },
 
+  /** Admins: apply one auto-approval limit to every current member (null = off for all). */
+  updateAllMembers(changes: {
+    auto_approve_limit: number | null;
+  }): Promise<{ updated: number; auto_approve_limit: number | null }> {
+    return apiFetch('/organizations/me/members', { method: 'PATCH', body: changes });
+  },
+
+  /** Admins: set a member's auto-approval limit (null = off). */
+  updateMember(
+    memberId: string,
+    changes: { auto_approve_limit: number | null }
+  ): Promise<OrganizationMemberWithProfile> {
+    return apiFetch(`/organizations/me/members/${memberId}`, { method: 'PATCH', body: changes });
+  },
+
   invite(email: string, role: MemberRole = 'requester'): Promise<OrganizationInvite> {
     return apiFetch('/organizations/me/invites', { body: { email, role } });
   },
@@ -260,7 +316,8 @@ export const organizations = {
     return apiFetch('/organizations/me/settings');
   },
 
-  updateSettings(settings: OrganizationSettings): Promise<OrganizationSettings> {
+  /** Partial update: only the settings sent are changed. */
+  updateSettings(settings: Partial<OrganizationSettings>): Promise<OrganizationSettings> {
     return apiFetch('/organizations/me/settings', { method: 'PATCH', body: settings });
   },
 };
@@ -315,22 +372,22 @@ export const articles = {
   count(): Promise<{ count: number }> {
     return apiFetch('/articles/count');
   },
+
+  /** Catalog articles with negotiated prices matching each request line. */
+  suggest(lines: SuggestionLineInput[]): Promise<SuggestionResponse> {
+    return apiFetch('/articles/suggestions', { body: { lines } });
+  },
 };
 
 // ============================================================================
 // PDF + extraction
 // ============================================================================
 
-export const pdf = {
-  parse(file: File): Promise<{ text: string }> {
+export const extraction = {
+  /** Upload a PDF; the backend escalates from text to page images only when needed. */
+  extractPdf(file: File): Promise<ExtractionResponse> {
     const formData = new FormData();
     formData.append('file', file);
-    return apiFetch('/pdf/parse', { formData });
-  },
-};
-
-export const extraction = {
-  extract(text: string): Promise<ExtractionResponse> {
-    return apiFetch('/extraction', { body: { text } });
+    return apiFetch('/extraction/pdf', { formData });
   },
 };

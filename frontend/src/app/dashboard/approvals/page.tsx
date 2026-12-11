@@ -3,7 +3,9 @@
 import { useEffect, useState } from 'react';
 import * as api from '@/lib/api';
 import { Button, Alert } from '@/components/base';
+import Link from 'next/link';
 import type { ProcurementRequestWithDetails } from '@/types/database';
+import { summarizeCatalogMatches } from '@/components/CatalogAlternatives';
 
 export default function ApprovalsPage() {
   const [requests, setRequests] = useState<ProcurementRequestWithDetails[]>([]);
@@ -92,10 +94,31 @@ export default function ApprovalsPage() {
           </div>
         ) : (
           <div className="divide-y divide-line">
-            {pending.map((request) => (
+            {pending.map((request) => {
+              const catalog = summarizeCatalogMatches(
+                (request.order_lines || []).map((l) => l.catalog_matches)
+              );
+              return (
               <div key={request.id} className="p-6 flex flex-col md:flex-row md:items-center gap-4">
                 <div className="flex-1 min-w-0">
-                  <p className="text-sm font-medium text-ink">{request.title}</p>
+                  <Link
+                    href={`/dashboard/requests/${request.id}`}
+                    className="text-sm font-medium text-ink hover:underline"
+                  >
+                    {request.title}
+                  </Link>
+                  {catalog.lines > 0 && (
+                    <Link
+                      href={`/dashboard/requests/${request.id}`}
+                      className="ml-2 inline-flex items-center rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-800 hover:bg-amber-100"
+                      title="Order lines with negotiated catalog alternatives — open to review"
+                    >
+                      {catalog.lines} line{catalog.lines === 1 ? '' : 's'} in catalog
+                      {catalog.savings > 0
+                        ? ` · ${catalog.savings.toLocaleString('en-US', { style: 'currency', currency: 'USD' })} cheaper`
+                        : ''}
+                    </Link>
+                  )}
                   <p className="text-sm text-ink/55 mt-0.5">
                     {request.requestor_name}
                     {request.department ? ` · ${request.department}` : ''} ·{' '}
@@ -128,7 +151,8 @@ export default function ApprovalsPage() {
                   </div>
                 )}
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>
@@ -158,7 +182,9 @@ export default function ApprovalsPage() {
                       : 'bg-red-100 text-red-700'
                   }`}
                 >
-                  {request.approval_status}
+                  {request.approval_status === 'approved' && request.auto_approved
+                    ? 'auto-approved'
+                    : request.approval_status}
                 </span>
               </div>
             ))}

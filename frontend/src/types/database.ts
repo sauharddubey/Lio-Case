@@ -2,6 +2,8 @@
 // Database Type Definitions
 // ============================================================================
 
+import type { ArticleSuggestion } from '@/lib/api';
+
 export type Profile = {
   id: string;
   email: string;
@@ -24,6 +26,8 @@ export type OrganizationMember = {
   organization_id: string;
   user_id: string;
   role: 'admin' | 'buyer' | 'requester';
+  /** Requests by this member are auto-approved below this total; null = never. */
+  auto_approve_limit?: number | null;
   created_at: string;
 };
 
@@ -60,6 +64,8 @@ export type ProcurementRequest = {
   approval_status: 'pending' | 'approved' | 'rejected';
   approved_by: string | null;
   approved_at: string | null;
+  /** Approved by the requester's auto-approval limit, not a person. */
+  auto_approved?: boolean;
   total_cost: number | null;
   created_at: string;
   updated_at: string;
@@ -74,6 +80,11 @@ export type OrderLine = {
   unit: string;
   total_price: number;
   line_order: number;
+  /**
+   * Catalog articles with negotiated prices that matched this line when the
+   * request was submitted (snapshot). null = not checked, [] = no match.
+   */
+  catalog_matches?: ArticleSuggestion[] | null;
   created_at: string;
 };
 

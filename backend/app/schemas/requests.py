@@ -13,11 +13,15 @@ ApprovalStatus = Literal["pending", "approved", "rejected"]
 # ---------------------------------------------------------------------------
 
 class OrderLineIn(BaseModel):
-    position_description: str = Field(alias="positionDescription")
+    position_description: str = Field(alias="positionDescription", max_length=1000)
     unit_price: float = Field(alias="unitPrice")
     amount: float
-    unit: str
+    unit: str = Field(max_length=50)
     total_price: float = Field(alias="totalPrice")
+
+
+# Upper bound on order lines per request (keeps the catalog check bounded).
+MAX_ORDER_LINES = 200
 
 
 class RequestCreate(BaseModel):
@@ -28,7 +32,9 @@ class RequestCreate(BaseModel):
     commodity_group_id: int = Field(alias="commodityGroupId")
     total_cost: float = Field(alias="totalCost")
     department: str | None = None
-    order_lines: list[OrderLineIn] = Field(alias="orderLines", min_length=1)
+    order_lines: list[OrderLineIn] = Field(
+        alias="orderLines", min_length=1, max_length=MAX_ORDER_LINES
+    )
 
 
 class RequestUpdate(BaseModel):
@@ -39,7 +45,7 @@ class RequestUpdate(BaseModel):
     commodity_group_id: int = Field(alias="commodityGroupId")
     total_cost: float = Field(alias="totalCost")
     department: str | None = None
-    order_lines: list[OrderLineIn] = Field(alias="orderLines")
+    order_lines: list[OrderLineIn] = Field(alias="orderLines", max_length=MAX_ORDER_LINES)
 
 
 class StatusUpdate(BaseModel):
@@ -73,6 +79,8 @@ class OrderLineOut(BaseModel):
     unit: str
     total_price: float
     line_order: int
+    # Catalog alternatives found at submission (ArticleSuggestion, camelCase).
+    catalog_matches: list[dict] | None = None
     created_at: datetime
 
 
@@ -105,6 +113,7 @@ class RequestOut(BaseModel):
     approval_status: ApprovalStatus
     approved_by: uuid.UUID | None
     approved_at: datetime | None
+    auto_approved: bool = False
     total_cost: float | None
     created_at: datetime
     updated_at: datetime
