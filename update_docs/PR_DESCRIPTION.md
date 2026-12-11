@@ -31,7 +31,7 @@ flowchart LR
 - **Two of the three target groups don't exist** in the commodity list ("IT Hardware", "Office Supplies").
 - **"Small" software subscription isn't defined.**
 - **It's unclear whether "non-negotiable" means the app enforces the rule or only suggests it.**
-- **Bookings feed accounting,** so a wrong guess would silently book costs to the wrong group, which is worse than an open item. I emailed the questions and got no reply within the timebox. The findings and a ready design are in section 3.
+- **Bookings feed accounting,** so a wrong guess would silently book costs to the wrong group, which is worse than an open item. I emailed the questions and got no reply within the timebox. Section 3 has the findings and a proposed design: the admin uploads the company's own groups as a CSV, which then take priority over the general list.
 
 **Questions sent, no answer yet:** early on I emailed the case-study contact. The provided OpenAI key didn't work, so I asked for a working one and listed clarifying questions on all three requests. I had no reply by the end of the timebox; the decisions I made without an answer are noted in each section. Development and the live tests used my own key through an OpenAI-compatible endpoint, with a local-only override that is not part of this PR. The app itself only needs `OPENAI_API_KEY` in `.env`.
 
@@ -233,18 +233,42 @@ I emailed these questions to the case-study contact and had no reply by the end 
 2. **"Small" isn't defined.** What counts as a "small" software subscription: an amount per line, per year, or per month?
 3. **How strict is "non-negotiable"?** Should the app always apply the rule, even if someone picks another group by hand, or pre-select the group and let people change it?
 
-### Suggested design, once answered
+### Proposed design (to confirm with Acme)
+
+**Idea:** each company brings its own booking structure. The admin uploads the company's commodity groups (or cost centres) as a CSV, and the app uses those **with priority over the general list** of 2,000 groups that all organizations share. Quirks like Acme's three rules then become a row in that file, not custom code.
+
+**1. The admin uploads a CSV** (Organization → Settings → Booking groups). For example:
+
+| code | name | maps_to_general_group | keywords | max_amount |
+|---|---|---|---|---|
+| ACME-EE | Electrical Engineering | 11 | cable ties, zip ties, cable management | |
+| ACME-ITHW | IT Hardware | 29 | printer toner, toner cartridge, laptop, monitor | |
+| ACME-OFS | Office Supplies | | software subscription, SaaS seat | 1000 |
+
+The columns:
+- **`maps_to_general_group`** (optional) links the company's group to the shared list for cross-company reporting.
+- **`keywords`** are the hard rules for "non-negotiable" items.
+- **`max_amount`** captures "small", e.g. subscriptions under $1,000. Its unit (per line, month or year) is to confirm with Acme.
+
+**2. Classification uses it in two layers:**
 
 ```mermaid
 flowchart TD
-    ADMIN["Admin defines booking rules<br/>(Organization → Settings)<br/>keywords + optional amount → commodity group"] --> STORE["Stored per organization"]
-    EXT["Extraction result<br/>or typed-in lines"] --> APPLY["Rules applied in code<br/>after extraction and on submit"]
-    STORE --> APPLY
-    APPLY -- "rule matches" --> SET["Commodity group set by the rule<br/>shown as 'set by booking rule', logged"]
-    APPLY -- "no rule matches" --> MODEL["Model picks from a<br/>pre-filtered candidate list"]
+    CSV["Admin uploads company groups<br/>(CSV: code, name, keywords, max amount)"] --> STORE["Validated and stored per organization<br/>(versioned, a new upload replaces the old)"]
+    LINES["Extracted or typed-in lines"] --> RULES{"Layer 1 · rules in code<br/>keyword + amount match?"}
+    STORE --> RULES
+    RULES -- "yes" --> FIXED["Company group set by the rule<br/>'set by booking rule', logged"]
+    RULES -- "no" --> LLM["Layer 2 · model classification<br/>company groups listed FIRST and preferred,<br/>general groups only as fallback"]
+    STORE --> LLM
+    LLM --> PICK["Company group (preferred)<br/>or general group"]
+    FIXED --> REQ["Request saved with the<br/>commodity group"]
+    PICK --> REQ
 ```
 
-Rules applied in code make the result deterministic, which suits "non-negotiable". A pre-filtered candidate list, instead of all 2,000 groups, also makes every extraction cheaper and faster.
+- **Layer 1, rules in code,** makes the "non-negotiable" items deterministic: cable ties are always Electrical Engineering, whatever the model thinks.
+- **Layer 2, the model,** handles everything else. The company's own groups go into the prompt first, marked as preferred, and the general list comes after as a fallback. A short company list is also cheaper and faster than sending all 2,000 groups every time.
+- **Enforcement** (always override, or pre-select and let the requester change it) would be one organization setting, once Acme answers question 3.
+- **Data model:** a `company_commodity_groups` table per organization, and the request stores which layer set the group, so finance can audit it.
 
 ---
 
