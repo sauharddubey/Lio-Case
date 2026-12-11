@@ -16,6 +16,10 @@ dependencies = [
     "python-multipart>=0.0.12",
     "openai>=1.54",
     "pypdf>=5.1",
+    # Render quote pages to images so the model can read content that is only
+    # printed as an image (letterheads, footers with legal name / tax ID).
+    "pypdfium2>=4.30",
+    "pillow>=10.4",
 ]
 
 [project.optional-dependencies]

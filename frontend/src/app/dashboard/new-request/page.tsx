@@ -2,7 +2,6 @@
 
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { useMutation } from '@tanstack/react-query';
 import * as api from '@/lib/api';
 import { useCommodityGroups } from '@/lib/hooks/useCommodityGroups';
 import { Button, Input, Alert, Loader } from '@/components/base';
@@ -33,26 +32,18 @@ export default function NewRequestPage() {
   const [file, setFile] = useState<File | null>(null);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
-  const [warning, setWarning] = useState('');
+  const [warnings, setWarnings] = useState<string[]>([]);
   const [extracting, setExtracting] = useState(false);
-
-  // PDF parsing mutation
-  const parsePDFMutation = useMutation({
-    mutationFn: async (file: File) => {
-      const result = await api.pdf.parse(file);
-      if (!result.text) {
-        throw new Error('Failed to parse PDF');
-      }
-      return result.text;
-    },
-  });
 
   // Handle file upload and extraction
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const uploadedFile = e.target.files?.[0];
     if (!uploadedFile) return;
 
-    if (uploadedFile.type !== 'application/pdf') {
+    // Some browsers report no MIME type for e.g. "Quote.Pdf": check the extension too.
+    const isPdf =
+      uploadedFile.type === 'application/pdf' || uploadedFile.name.toLowerCase().endsWith('.pdf');
+    if (!isPdf) {
       setError('Please upload a PDF file');
       return;
     }
@@ -60,15 +51,13 @@ export default function NewRequestPage() {
     setFile(uploadedFile);
     setError('');
     setSuccess('');
-    setWarning('');
+    setWarnings([]);
     setExtracting(true);
 
     try {
-      // Step 1: Parse PDF
-      const pdfText = await parsePDFMutation.mutateAsync(uploadedFile);
-
-      // Step 2: Extract structured data AND classify commodity group in one AI call
-      const extractionResult = await api.extraction.extract(pdfText);
+      // Upload the PDF: the backend reads its text (and, only if needed, the
+      // page images), extracts the data and classifies the commodity group.
+      const extractionResult = await api.extraction.extractPdf(uploadedFile);
       
       if (!extractionResult.success || !extractionResult.data) {
         throw new Error(extractionResult.error || 'Failed to extract data');
@@ -76,7 +65,7 @@ export default function NewRequestPage() {
 
       const extracted = extractionResult.data;
 
-      // Step 3: Auto-fill form (including commodity group from extraction)
+      // Auto-fill form (including commodity group from extraction)
       setTitle(extracted.title || '');
       setVendorName(extracted.vendorName || '');
       setVatId(extracted.vatId || '');
@@ -89,14 +78,22 @@ export default function NewRequestPage() {
         setCommodityGroupId(extracted.commodityGroupId);
       }
 
-      // Show warnings for missing fields
+      // Step 3 of the extraction: anything still missing or implausible is
+      // flagged for the requester to review before submitting.
+      const reviewItems: string[] = [];
       if (extractionResult.missingFields && extractionResult.missingFields.length > 0) {
-        setWarning(
-          `⚠️ Could not extract: ${extractionResult.missingFields.join(', ')}. Please fill in these fields manually.`
+        reviewItems.push(
+          `Could not extract: ${extractionResult.missingFields.join(', ')}. Please fill in these fields manually.`
         );
       }
+      reviewItems.push(...(extractionResult.warnings ?? []));
+      setWarnings(reviewItems);
 
-      setSuccess('✓ PDF extracted successfully! Review and submit.');
+      setSuccess(
+        reviewItems.length > 0
+          ? '✓ PDF extracted. Please review the flagged points below before submitting.'
+          : '✓ PDF extracted successfully! Review and submit.'
+      );
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (err) {
       console.error('Extraction error:', err);
@@ -151,7 +148,7 @@ export default function NewRequestPage() {
     e.preventDefault();
     setError('');
     setSuccess('');
-    setWarning('');
+    setWarnings([]);
 
     // Validation with scroll to top on error
     if (!commodityGroupId) {
@@ -210,7 +207,16 @@ export default function NewRequestPage() {
       </div>
 
       {error && <Alert variant="error" className="mb-6">{error}</Alert>}
-      {warning && <Alert variant="warning" className="mb-6">{warning}</Alert>}
+      {warnings.length > 0 && (
+        <Alert variant="warning" className="mb-6">
+          <p className="font-medium">Please review before submitting:</p>
+          <ul className="mt-1 list-disc space-y-1 pl-5">
+            {warnings.map((item) => (
+              <li key={item}>{item}</li>
+            ))}
+          </ul>
+        </Alert>
+      )}
       {success && <Alert variant="success" className="mb-6">{success}</Alert>}
 
       <form onSubmit={handleSubmit} className="space-y-8">
@@ -224,7 +230,7 @@ export default function NewRequestPage() {
           <div className="border-2 border-dashed border-gray-300 rounded-lg p-8 text-center hover:border-accent-deep/50 transition-colors">
             <input
               type="file"
-              accept="application/pdf"
+              accept=".pdf,application/pdf"
               onChange={handleFileChange}
               className="hidden"
               id="pdf-upload"

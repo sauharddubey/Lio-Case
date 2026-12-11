@@ -100,6 +100,10 @@ export interface ExtractionResponse {
   data?: ExtractedVendorData;
   error?: string;
   missingFields?: string[];
+  /** Plausibility checks the requester should review (e.g. totals that don't add up). */
+  warnings?: string[];
+  /** Which extraction step produced the result. */
+  extractionMode?: 'text' | 'text_and_images';
 }
 
 export interface Supplier {
@@ -332,5 +336,11 @@ export const pdf = {
 export const extraction = {
   extract(text: string): Promise<ExtractionResponse> {
     return apiFetch('/extraction', { body: { text } });
+  },
+  /** Upload a PDF; the backend escalates from text to page images only when needed. */
+  extractPdf(file: File): Promise<ExtractionResponse> {
+    const formData = new FormData();
+    formData.append('file', file);
+    return apiFetch('/extraction/pdf', { formData });
   },
 };
