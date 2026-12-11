@@ -2,60 +2,77 @@
 
 Hand-off for Acme Corp's requests from the case study brief.
 
-| Acme's request | Status | Headline result |
-|---|---|---|
-| 1. PDF extraction isn't reliable | ✅ Done | 5 quotes × 3 runs: 0 crashes (was 2 of 5), 14 of 15 fully correct, the 15th flagged for review |
-| 2. Use the prices we negotiated | ✅ Done (as flags for the approver, see why below) | verdeform's moss wall flagged as $102.11 cheaper in the catalog |
-| 3. Categorisation doesn't match our booking | ⏸ Not done: open questions for Acme | see "Point 3" below |
-| Bonus: no approval below $2,000 | ✅ Done (opt-in, per member) | a $180 request is approved without a buyer |
+## Overview
 
-**Prioritisation within the timebox:** extraction first (everything else depends on its output), then negotiated prices, then the bonus, which builds on both. Point 3 was investigated, but its requirements turned out to be ambiguous, so I'm asking rather than guessing (see below).
+| # | Acme's request | Status | Headline result |
+|---|---|---|---|
+| 1 | PDF extraction isn't reliable | ✅ Done | 5 quotes × 3 runs: 0 crashes (was 2 of 5), 14 of 15 fully correct, the 15th flagged for review |
+| 2 | Use the prices we negotiated | ✅ Done (flagged for the approver) | verdeform's moss wall flagged as $102.11 cheaper in the catalog |
+| 3 | Categorisation doesn't match our booking | ⏸ Not done: open questions | Questions emailed, no reply within the timebox |
+| ★ | Bonus: no approval below $2,000 | ✅ Done (opt-in, per member) | A $180 request is approved without a buyer |
 
-**Open questions sent, no answer yet:** early on I emailed the case-study contact. The provided OpenAI key didn't work, so I asked for a working one and listed clarifying questions on all three requests. I hadn't received a reply by the end of the timebox, so I proceeded as follows:
+How the features connect:
 
-| Question I asked | What I did without an answer |
-|---|---|
-| 1. May we switch to a stronger model, and what cost/speed/accuracy trade-off is acceptable? | Kept `gpt-4o-mini` and made extraction reliable through better PDF reading, code-enforced rules and checks. Page images are used only when needed (see "Trade-offs"). |
-| 2. Should off-catalog purchases be blocked or allowed? If allowed, change the line or ask for a new request, given that the quote's tax lines would become wrong? | The flexible option: flag catalog alternatives to the requester and the approver, and never rewrite the quote. |
-| 3. What structure should the booking rules have (an uploaded cost-centre list, or just the three groups), and what is a "small" subscription? | Not implemented: any version would have been a guess (see "Point 3"). |
+```mermaid
+flowchart LR
+    PDF["Vendor quote PDF"] --> F1["1 · Extraction<br/>vendor, lines, totals, tax ID"]
+    F1 --> FORM["New Request form"]
+    FORM --> F2["2 · Catalog check<br/>negotiated alternatives per line"]
+    F2 --> SNAP["Snapshot stored<br/>on the request"]
+    SNAP --> FB["★ · Auto-approval<br/>creator's limit + optional catalog safeguard"]
+    FB -- "approved automatically" --> DONE["Approved"]
+    FB -- "needs a person" --> BUYER["Buyer reviews,<br/>sees catalog alternatives"]
+    F3["3 · Booking rules<br/>(open questions)"] -.-> FORM
+```
 
-Because the provided key didn't work, development and the live tests used my own key through an OpenAI-compatible endpoint, with a local-only override that is not part of this PR. The app itself only needs `OPENAI_API_KEY` in `.env`.
+**Prioritisation within the timebox:** extraction first (everything depends on its output), then negotiated prices, then the bonus, which builds on both. Point 3 waits for answers.
 
-**How to review:** the commits go in order: extraction → catalog alternatives → auto-approval. Each feature is followed by a commit addressing an internal review round. The design docs, with diagrams, are `update_docs/pdf-extraction.md`, `update_docs/catalog-suggestions.md` and `update_docs/auto-approval.md`. There are two migrations (0007, 0008); `docker compose up --build` applies them and installs the two new Python dependencies (`pypdfium2`, `pillow`).
+**Questions sent, no answer yet:** early on I emailed the case-study contact. The provided OpenAI key didn't work, so I asked for a working one and listed clarifying questions on all three requests. I had no reply by the end of the timebox; the decisions I made without an answer are noted in each section. Development and the live tests used my own key through an OpenAI-compatible endpoint, with a local-only override that is not part of this PR. The app itself only needs `OPENAI_API_KEY` in `.env`.
+
+**How to review:** the commits go in order: extraction → catalog alternatives → auto-approval. Each feature is followed by a commit addressing an internal review round, and a final review commit comes last. Detailed design docs: `update_docs/pdf-extraction.md`, `update_docs/catalog-suggestions.md` and `update_docs/auto-approval.md`. There are two migrations (0007, 0008); `docker compose up --build` applies them and installs the two new Python dependencies (`pypdfium2`, `pillow`).
 
 ---
 
-## 1. PDF extraction
+## 1 · Reliable PDF extraction
 
-**Before:**
+### Problem
 
-| Quote | Result |
+| Quote | Before |
 |---|---|
-| verdeform, Hartwell | Upload failed: a missing tax ID (`null`) made the whole response invalid |
-| Greenmantle | Vendor and customer swapped, quantity 2 instead of 1, an alternative item counted |
-| Hollis | Vendor and customer swapped, alternatives counted ($4,020 instead of $2,042.15) |
-| Apple | Vendor shortened to "Apple" |
+| verdeform, Hartwell | ❌ Upload failed: a missing tax ID (`null`) made the whole response invalid |
+| Greenmantle | ⚠️ Vendor and customer swapped, quantity 2 instead of 1, an alternative item counted |
+| Hollis | ⚠️ Vendor and customer swapped, alternatives counted ($4,020 instead of $2,042.15) |
+| Apple | ⚠️ Vendor shortened to "Apple" |
 
 **Root causes:**
-- **Nothing tolerated missing values.** One `null` failed the whole upload.
-- **The PDF text was scrambled.** pypdf's default mode broke table rows apart, so values lost their columns.
+- **Nothing tolerated missing values.**
+- **The PDF text was scrambled:** pypdf's default mode broke table rows apart.
 - **The prompt never said who is who** (vendor vs customer).
 - **Alternatives and subtotals were counted** as items.
-- **Content printed as images was invisible.** Some letterheads and footers carry the legal name and tax ID only as images.
+- **Content printed as images was invisible** (e.g. the legal name and tax ID in a footer).
 - **No numbers were checked.**
 
-**What changed:**
-- **Missing values are flagged, never fatal.** The PDF text is read in layout mode, so table rows stay intact.
-- **The model returns strict JSON (temperature 0) and labels every line** (item, shipping, tax, alternative, subtotal, …). **Code** then applies the rules:
-  - drop alternatives and subtotals, and tell the requester what was left out;
-  - build the vendor as "Legal name (Brand)" from names actually printed in the text, and never use the customer's own name;
-  - treat shipping, fees, tax and discounts as 1 × amount.
-- **Checks in code:** required fields, quantity × price, lines against the printed grand total, and a 9-digit US EIN.
-- **Tiered:** text only first. Page images (first 3 pages) are rendered and sent only when a check fails, and the two attempts are merged part by part. Whatever is still doubtful goes to the requester in a "Please review" box. The new endpoint is `POST /extraction/pdf`.
+### What was done
 
-**After** (3 full runs, `gpt-4o-mini`):
+```mermaid
+flowchart TD
+    U["Upload PDF<br/>POST /extraction/pdf"] --> T["Read text in layout mode<br/>(table rows stay intact)"]
+    T --> S1["Step 1 · model, text only<br/>strict JSON, temperature 0"]
+    S1 --> R["Rules in code<br/>drop alternatives and subtotals · vendor = printed name,<br/>never the customer · shipping and tax as 1 × amount"]
+    R --> C{"Checks pass?<br/>fields · line math ·<br/>totals · EIN format"}
+    C -- "yes (most quotes)" --> OK["Fill the form"]
+    C -- "no" --> S2["Step 2 · model, text + images<br/>of the first 3 pages"]
+    S2 --> M["Merge part by part<br/>lines · vendor · tax ID"]
+    M --> REV["Fill the form +<br/>'Please review' box for anything still doubtful"]
+```
 
-| Quote | Result | Step used |
+The model only *reads* values: every rule that must always hold is enforced in code. Missing values are flagged in the form, never fatal.
+
+**Decision without an answer:** I kept `gpt-4o-mini` rather than switching to a bigger model. Reliability comes from better input, code-enforced rules and checks, and page images are used only when a check fails.
+
+### Results (3 full runs)
+
+| Quote | After | Step used |
 |---|---|---|
 | Greenmantle | ✅ 3/3 · Greenmantle Moss Studio, LLC · $1,686.14 | text |
 | verdeform | ✅ 3/3 · Bloomcraft Interiors, Inc. (verdeform) · EIN 27-1073640 read from the image footer | text + images |
@@ -63,20 +80,53 @@ Because the provided key didn't work, development and the live tests used my own
 | Apple | ✅ 3/3 · Apple Business Team | text |
 | Hartwell | ✅ 3/3; the quote prints no tax ID, so it's flagged for the requester | text |
 
-## 2. Negotiated prices: flag, don't rewrite
+### Suggested next steps
 
-When an order line matches an article in the organization's own catalog, the **requester** sees a warning with the catalog article, supplier, negotiated price and saving ("may be rejected at approval"). The **approver** sees the same alternatives next to the quoted lines, plus a badge on the Approvals list.
+- **A labelled evaluation set** with more quote layouts, and a field-accuracy report in CI to guide the prompt and model choice.
+- **Highlight the exact form field** behind each warning, instead of listing them in one box.
+- **Cache extraction results by file hash,** so re-uploading a quote is instant and free.
+- **Non-US tax IDs** (VAT numbers) if Acme buys abroad.
 
-**Why flags instead of swapping in the catalog article:** a quote is a bundle from one vendor. Replacing one line would leave the vendor's shipping and sales tax (computed on the old subtotal), the vendor name and the attached PDF inconsistent. Flagging keeps the quote intact and puts the decision with the buyer, who already reviews spend.
+---
 
-**How it works:**
-- **One model call** maps the lines to the catalog's distinct descriptions, so "MacBook Air" matches "Business laptop 13"". Without an API key, or on failure, keyword matching takes over.
-- **Code rejects false matches:** a match must be an exact catalog description and share a word with the line.
-- **Ranking:** equivalent before similar, then sold in the line's unit, then the cheapest offer that meets the minimum order quantity. Savings are shown only for like-for-like matches (same product, comparable unit, USD).
-- **The server re-runs the check on submit** (the client can't skip it) and stores a snapshot on each order line (migration 0007), so approvers see the check as it was at submission.
-- **Matches are cached,** so submitting after the form's preview costs about **0.08 s** instead of another 2–10 s model call.
+## 2 · Use the negotiated prices
 
-**Results:**
+### Problem
+
+> "People raise requests and go off buying whatever they find … I want the system to suggest the matching articles we already have on catalog."
+
+Acme's catalog has 1,920 supplier offers covering 393 distinct articles, but neither requesters nor approvers ever saw it.
+
+### What was done
+
+```mermaid
+flowchart TD
+    L["Order lines<br/>(from the PDF or typed in)"] --> P["Preview check<br/>POST /articles/suggestions"]
+    P --> W["Requester sees a warning per line<br/>article · supplier · negotiated price · saving<br/>'may be rejected at approval'"]
+    W --> SUB["Submit: the quote stays unchanged"]
+    SUB --> SRV["Server re-runs the check<br/>(cache hit, ~0.08 s)"]
+    SRV --> SNAP["Snapshot stored on each order line<br/>+ activity entry"]
+    SNAP --> BADGE["Approvals list:<br/>'2 lines in catalog · $102.11 cheaper'"]
+    BADGE --> APP{"Buyer"}
+    APP -- "should use the agreement" --> REJ["Reject"]
+    APP -- "justified" --> OK["Approve"]
+```
+
+How matching works:
+
+```mermaid
+flowchart LR
+    LINE["Order line"] --> MOD["One model call<br/>line → exact catalog descriptions"]
+    MOD -. "no key or failure" .-> KW["Keyword matching"]
+    MOD --> G["Guards in code<br/>exact catalog text · shares a word with the line"]
+    G --> RANK["Rank<br/>equivalent → same unit → cheapest<br/>meeting the minimum quantity"]
+    KW --> RANK
+    RANK --> SAV["Saving only if like-for-like<br/>(same product, unit, USD)"]
+```
+
+**Decision without an answer (flag, don't block or rewrite):** a quote is a bundle from one vendor. Swapping one line for a catalog article would leave the vendor's shipping and sales tax (computed on the old subtotal), the vendor name and the attached PDF inconsistent. So the requester is warned, the quote is submitted unchanged, and the buyer, who already reviews spend, decides.
+
+### Results
 
 | Quote line | Shown |
 |---|---|
@@ -85,39 +135,96 @@ When an order line matches an article in the organization's own catalog, the **r
 | MacBook Air @ $1,409.06 | 13" business laptop from 3 suppliers (dearer at qty 1; cheaper offers need 10+) |
 | Hartwell grinding machine | nothing (correct: not in the catalog) |
 
-## Bonus: auto-approval below a limit, per member
+**Speed:** the preview takes about 2.5 s; submitting afterwards takes about 0.08 s, because matches are cached per organization, catalog version and line.
 
-Admins set **"Auto-approve under $X"** per member (Organization → Members), or for everyone at once with **Apply to all**. **Apply to all at $2,000 gives exactly what Acme asked for.** I made it per member and off by default instead of one hard-wired company rule, because skipping approval is a financial control: some organizations will want it only for senior staff, and nobody should get it by surprise from an update.
+### Suggested next steps
 
-**The rule:**
-- **The total must be strictly under the creator's limit.** The total is computed conservatively, so it can't be talked under the limit: each line counts as the higher of its stated total and unit price × quantity, and discounts don't reduce it.
-- **Only the creator's own edits can (re-)approve.** An edit by someone else, or one that no longer qualifies, sends the request back to a buyer.
+- **"Create a catalog request instead"** from a flagged line or a rejected request, splitting the lines and recalculating tax properly.
+- **Convert sizes** (per piece ↔ per sq ft), so made-to-measure items also show a saving.
+- **Report spend that had a catalog alternative** per organization (the snapshots already make this a simple query).
+- **A shared cache (Redis)** once the API runs as several processes.
+- **Confirm with Acme** that the catalog's `quantity` column is a minimum order quantity, as the data suggests.
+
+---
+
+## ★ · Bonus: no approval needed below $2,000
+
+### Problem
+
+> "Requiring a buyer to sign off on every single request wastes too much of their time. Anything below $2,000 shouldn't need approval at all."
+
+### What was done
+
+Admins set **"Auto-approve under $X"** per member (Organization → Members), or for everyone at once with **Apply to all**. **Apply to all at $2,000 gives exactly what Acme asked for.** It's per member and off by default because skipping approval is a financial control: some organizations will want it only for senior staff, and nobody should get it by surprise from an update.
+
+```mermaid
+flowchart TD
+    S["Request created or edited"] --> L{"Does the creator have<br/>an auto-approval limit?"}
+    L -- "no (default)" --> P["Pending: a buyer approves"]
+    L -- "yes" --> T{"Total under the limit?<br/>(each line counts as at least<br/>unit price × quantity)"}
+    T -- "no" --> P
+    T -- "yes" --> E{"Edited by someone<br/>other than the creator?"}
+    E -- "yes" --> P
+    E -- "no" --> SG{"Catalog safeguard on?<br/>(off by default)"}
+    SG -- "no" --> A["Auto-approved<br/>marked and logged"]
+    SG -- "yes" --> C{"Line with a negotiated<br/>price that isn't used?"}
+    C -- "yes" --> P
+    C -- "no" --> A
+```
+
+**Rules worth knowing:**
+- **Edits are re-checked.** An auto-approval is revoked if the request no longer qualifies or someone else changed it.
 - **Manual approvals and rejections are never touched.**
-- **Auto-approvals are marked explicitly** (`auto_approved`, migration 0008), labelled "Auto-approved" in the UI, and logged in the request's activity.
-- **Optional, organization-wide, off by default:** "No auto-approval when a negotiated price isn't used". A small request still goes to a buyer if a line is available in the catalog at a negotiated price and the request doesn't use it.
+- **Auto-approvals are marked explicitly** (`auto_approved`, migration 0008), labelled "Auto-approved" in the UI, and every decision is in the request's activity log.
+- **Also fixed:** saving settings used to replace all of them, so the existing "required fields" checkboxes would have reset other settings. Settings updates now merge.
 
-**Also fixed:** saving settings used to replace all of them, so the existing "required fields" checkboxes would have reset other settings. Settings updates now merge.
+### Results (Chrome)
 
-**Results (Chrome):** with the requester given a $2,000 limit and the catalog safeguard on:
-- a $180 bakery order from the requester was **auto-approved**;
-- the same order from the buyer (no limit) **waited for approval**;
-- the requester's $1,413.10 verdeform quote **waited for approval** because of the unused negotiated price.
+With the requester given a $2,000 limit and the catalog safeguard on:
 
-## Point 3: commodity booking rules (not done)
+| Who | Request | Outcome |
+|---|---|---|
+| Requester (limit $2,000) | $180 bakery order | ✅ Auto-approved |
+| Buyer (no limit) | Same $180 order | ⏸ Waits for approval |
+| Requester (limit $2,000) | $1,413.10 verdeform quote, unused negotiated price | ⏸ Waits for approval, reason logged |
 
-I investigated this and stopped, because the brief can't be implemented without guessing. I emailed these questions to the case-study contact and had no reply by the end of the timebox:
+### Suggested next steps
+
+- **Set a limit when inviting someone** (today it's set after they join).
+- **Different limits per commodity group** (e.g. higher for IT hardware).
+- **A monthly view of auto-approved spend per member,** to help tune the limits.
+- **Product decision for Acme:** should any approved request go back to a buyer when its total changes? Today that happens only for auto-approvals.
+
+---
+
+## 3 · Booking rules (not done: open questions)
+
+### Problem
+
+> "Cable ties always have to be booked under Electrical Engineering, printer toner under IT Hardware, and small software subscriptions under Office Supplies … non-negotiable."
+
+### Why it's not done
+
+I emailed these questions to the case-study contact and had no reply by the end of the timebox. Any implementation would have been a guess:
+
 1. **The target groups don't exist.** "IT Hardware" and "Office Supplies" aren't in the commodity list; the closest is "Information Technology – Hardware". Should we map to existing groups or add new ones? More broadly, should admins upload a full list of cost centres and the items booked to them (and in what format), or are these three rules the whole scope?
 2. **"Small" isn't defined.** What counts as a "small" software subscription: an amount per line, per year, or per month?
 3. **How strict is "non-negotiable"?** Should the app always apply the rule, even if someone picks another group by hand, or pre-select the group and let people change it?
 
-**Intended design once answered:**
-- per-organization booking rules (keywords plus an optional amount limit, mapped to a group), stored in organization settings and editable by admins;
-- applied in code after extraction and on submit, so they don't depend on the model;
-- a pre-filtered list of candidate groups instead of all 2,000, which also makes extraction cheaper.
+### Suggested design, once answered
 
-## How the features connect
+```mermaid
+flowchart TD
+    ADMIN["Admin defines booking rules<br/>(Organization → Settings)<br/>keywords + optional amount → commodity group"] --> STORE["Stored per organization"]
+    EXT["Extraction result<br/>or typed-in lines"] --> APPLY["Rules applied in code<br/>after extraction and on submit"]
+    STORE --> APPLY
+    APPLY -- "rule matches" --> SET["Commodity group set by the rule<br/>shown as 'set by booking rule', logged"]
+    APPLY -- "no rule matches" --> MODEL["Model picks from a<br/>pre-filtered candidate list"]
+```
 
-Extracted lines feed the catalog check, and the catalog check's snapshot feeds the auto-approval safeguard. With the safeguard off (the default), small requests from members with a limit skip the catalog review; that's a deliberate, configurable trade-off.
+Rules applied in code make the result deterministic, which suits "non-negotiable". A pre-filtered candidate list, instead of all 2,000 groups, also makes every extraction cheaper and faster.
+
+---
 
 ## Testing
 
@@ -131,23 +238,20 @@ Extracted lines feed the catalog check, and the catalog check's snapshot feeds t
 
 - **The tests need no OpenAI key:** model calls are stubbed. Run them with `pip install -e '.[dev]' && python -m pytest`; see the README.
 - **Frontend:** `next build` (lint and type check) passes.
+- **Migrations:** applied from scratch on a fresh database, downgraded and re-applied.
 - **Live:** 3 × 5 quotes through extraction, the catalog preview and submit, and the requester → buyer and admin → member flows in Chrome.
 
 ## Trade-offs and limitations
 
 - **Latency:** extraction takes about 4–8 s when the text is enough, and 10–25 s when it escalates to page images. Model calls have timeouts (60 s for extraction, 20 s for catalog matching), and no database connection is held while they run.
-- **Cache:** the catalog match cache is per process (one hour). With several server processes, a preview and a submit may hit different caches.
-- **Minimum order quantity:** the catalog's `quantity` column is read as a minimum order quantity, inferred from the data. To confirm with Acme.
-- **Matching by name:** suppliers are matched by name and tax IDs are US EINs only. Anything unusual goes to a person, which errs on the safe side.
+- **Cache:** the catalog match cache is per process (one hour); with several server processes, a preview and a submit may hit different caches.
+- **Matching by name:** suppliers are matched by name and tax IDs are US EINs only; anything unusual goes to a person, which errs on the safe side.
 - **Commodity groups** are still chosen by the model and often off (point 3).
-- **Manual approvals aren't re-checked on edit.** That's existing behaviour, left unchanged.
 
-## With more time
+## Platform next steps (beyond the features)
 
-- Point 3, once Acme answers.
-- A labelled evaluation set with more quote layouts, and a field-accuracy report in CI.
-- A shared cache (Redis), several server worker processes, and rate limits on the endpoints that call the model.
-- Field-level highlighting of extraction warnings in the form.
-- Setting auto-approval limits on invites and per commodity group, and reporting on spend with a catalog alternative.
+- **Run the API with several worker processes,** and size the database connection pool to match.
+- **Move the catalog check off the submit path** for API clients that skip the preview.
+- **Rate-limit the endpoints that call the model,** and paginate the approvals list.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
