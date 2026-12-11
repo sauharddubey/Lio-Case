@@ -27,6 +27,12 @@ flowchart LR
 
 **Prioritisation within the timebox:** extraction first (everything depends on its output), then negotiated prices, then the bonus, which builds on both. Point 3 waits for answers.
 
+**Why point 3 isn't done:**
+- **Two of the three target groups don't exist** in the commodity list ("IT Hardware", "Office Supplies").
+- **"Small" software subscription isn't defined.**
+- **It's unclear whether "non-negotiable" means the app enforces the rule or only suggests it.**
+- **Bookings feed accounting,** so a wrong guess would silently book costs to the wrong group, which is worse than an open item. I emailed the questions and got no reply within the timebox. The findings and a ready design are in section 3.
+
 **Questions sent, no answer yet:** early on I emailed the case-study contact. The provided OpenAI key didn't work, so I asked for a working one and listed clarifying questions on all three requests. I had no reply by the end of the timebox; the decisions I made without an answer are noted in each section. Development and the live tests used my own key through an OpenAI-compatible endpoint, with a local-only override that is not part of this PR. The app itself only needs `OPENAI_API_KEY` in `.env`.
 
 **How to review:** the commits go in order: extraction → catalog alternatives → auto-approval. Each feature is followed by a commit addressing an internal review round, and a final review commit comes last. Detailed design docs: `update_docs/pdf-extraction.md`, `update_docs/catalog-suggestions.md` and `update_docs/auto-approval.md`. There are two migrations (0007, 0008); `docker compose up --build` applies them and installs the two new Python dependencies (`pypdfium2`, `pillow`).
@@ -203,9 +209,25 @@ With the requester given a $2,000 limit and the catalog safeguard on:
 
 > "Cable ties always have to be booked under Electrical Engineering, printer toner under IT Hardware, and small software subscriptions under Office Supplies … non-negotiable."
 
+### What I found
+
+I checked each rule against the app's commodity list (2,000 groups shared by all organizations) and Acme's catalog:
+
+| Rule | Target group in the list? | Where it lands today | Issue |
+|---|---|---|---|
+| Cable ties → Electrical Engineering | ✅ "Facility Management – Electrical Engineering" (ID 11) | Model's choice | Cable ties appear neither in Acme's catalog nor in the commodity list, so the rule can't be tested against real data yet |
+| Printer toner → IT Hardware | ❌ no "IT Hardware"; the closest is "Information Technology – Hardware" (ID 29) | "Office & Administration – Toner Cartridges" (ID 204) is the natural match, which is exactly what Acme doesn't want | Map to ID 29, or add a new "IT Hardware" group? |
+| Small software subscriptions → Office Supplies | ❌ no "Office Supplies" group at all; "Office & Administration" only has specific items (copy paper, pens, toner, …) | "Information Technology – Software" (ID 31) | Which group should it be, and what counts as "small"? |
+
 ### Why it's not done
 
-I emailed these questions to the case-study contact and had no reply by the end of the timebox. Any implementation would have been a guess:
+- **Two of the three targets don't exist,** so implementing them means inventing groups or mappings in Acme's accounting structure.
+- **"Small" needs a number,** and the right one is Acme's call (per line, per month, per year?).
+- **"Non-negotiable" can mean enforce or suggest,** which leads to different UX and different server rules.
+- **The scope may be bigger than three rules.** Acme may want to upload a full cost-centre list, which needs an agreed format before building.
+- **A wrong guess costs more than a missing feature.** Bookings feed accounting, so a guessed mapping would silently book costs to the wrong group, and fixing that later means re-booking past requests. A missing feature is visible and costs nothing.
+
+I emailed these questions to the case-study contact and had no reply by the end of the timebox:
 
 1. **The target groups don't exist.** "IT Hardware" and "Office Supplies" aren't in the commodity list; the closest is "Information Technology – Hardware". Should we map to existing groups or add new ones? More broadly, should admins upload a full list of cost centres and the items booked to them (and in what format), or are these three rules the whole scope?
 2. **"Small" isn't defined.** What counts as a "small" software subscription: an amount per line, per year, or per month?
